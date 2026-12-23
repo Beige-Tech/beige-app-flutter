@@ -27,10 +27,8 @@ class SelectedFolderChips extends StatelessWidget {
   Widget build(BuildContext context) {
     if (folders.isEmpty) return const SizedBox.shrink();
     final hidden = folders.length - visibleCount;
-    final shape = RoundedRectangleBorder(
-      borderRadius: AppRadii.pillAll,
-      side: const BorderSide(color: AppColors.white15),
-    );
+    final shape = RoundedRectangleBorder(borderRadius: AppRadii.pillAll);
+    const side = BorderSide(color: AppColors.white15);
     final labelStyle = AppTextStyles.bodySmall.copyWith(
       color: AppColors.textPrimary,
     );
@@ -40,7 +38,7 @@ class SelectedFolderChips extends StatelessWidget {
       runSpacing: AppSpacing.sm,
       children: [
         for (final folder in folders.take(visibleCount))
-          InputChip(
+          Chip(
             label: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 200),
               child: Text(folder.displayName, overflow: TextOverflow.ellipsis),
@@ -48,19 +46,22 @@ class SelectedFolderChips extends StatelessWidget {
             labelStyle: labelStyle,
             backgroundColor: AppColors.surfaceVariant,
             shape: shape,
+            side: side,
             deleteIcon: const Icon(Icons.close, size: 18),
             deleteIconColor: AppColors.white70,
-            deleteButtonTooltipMessage: 'Remove ${folder.displayName}',
+            deleteButtonTooltipMessage: onRemove == null
+                ? null
+                : 'Remove ${folder.displayName}',
             onDeleted: onRemove == null ? null : () => onRemove!(folder),
-            isEnabled: onRemove != null,
           ),
         if (hidden > 0)
-          ActionChip(
+          RawChip(
             label: Text('+$hidden more'),
             labelStyle: labelStyle,
             backgroundColor: AppColors.surfaceVariant,
             shape: shape,
-            tooltip: 'Show all selected folders',
+            side: side,
+            tooltip: onShowAll == null ? null : 'Show all selected folders',
             onPressed: onShowAll,
           ),
       ],

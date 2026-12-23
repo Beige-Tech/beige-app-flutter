@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../../../app/colors.dart';
 import '../../../../app/spacing.dart';
 import '../../../../shared/widgets/app_button.dart';
 
@@ -22,13 +23,21 @@ class PhotoSourceButtons extends StatelessWidget {
   Widget build(BuildContext context) {
     final selfie = AppButton(
       label: 'Take selfie',
-      icon: const Icon(Icons.photo_camera_outlined, size: 20),
+      icon: const Icon(
+        Icons.camera_alt_outlined,
+        color: AppColors.primary,
+        size: 22,
+      ),
       variant: AppButtonVariant.outline,
       onPressed: onTakeSelfie,
     );
     final choose = AppButton(
       label: 'Choose photo',
-      icon: const Icon(Icons.photo_library_outlined, size: 20),
+      icon: const Icon(
+        Icons.photo_library_outlined,
+        color: AppColors.primary,
+        size: 22,
+      ),
       variant: AppButtonVariant.outline,
       onPressed: onChoosePhoto,
     );

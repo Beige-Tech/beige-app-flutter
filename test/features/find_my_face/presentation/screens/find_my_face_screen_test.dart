@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:beige/app/colors.dart';
 import 'package:beige/core/network/exceptions/app_exception.dart';
 import 'package:beige/core/providers/core_providers.dart';
 import 'package:beige/features/find_my_face/domain/entities/face_scan_job.dart';
@@ -200,6 +201,17 @@ void main() {
     return button.onPressed != null;
   }
 
+  void expectPhotoIcons(WidgetTester tester) {
+    for (final glyph in [
+      Icons.camera_alt_outlined,
+      Icons.photo_library_outlined,
+    ]) {
+      final icon = tester.widget<Icon>(find.byIcon(glyph));
+      expect(icon.color, AppColors.primary);
+      expect(icon.size, 22);
+    }
+  }
+
   group('start state', () {
     testWidgets('task-first copy, neutral guidance, no results section', (
       tester,
@@ -210,6 +222,7 @@ void main() {
       expect(find.text('Choose at least one folder.'), findsOneWidget);
       expect(find.text('Results'), findsNothing);
       expect(find.textContaining('candidates'), findsNothing);
+      expectPhotoIcons(tester);
       expect(enabled(tester, 'Take selfie'), isFalse);
       expect(enabled(tester, 'Choose photo'), isFalse);
     });
@@ -256,6 +269,12 @@ void main() {
       expect(find.text('+1 more'), findsOneWidget);
       expect(find.text('Choose at least one folder.'), findsNothing);
       expect(enabled(tester, 'Choose photo'), isTrue);
+      expectPhotoIcons(tester);
+      await tester.tap(find.byTooltip('Remove Wedding – Rach'));
+      await tester.pumpAndSettle();
+      expect(find.text('2 folders selected'), findsOneWidget);
+      expect(find.text('Wedding – Rach'), findsNothing);
+      expect(find.text('+1 more'), findsNothing);
     });
 
     testWidgets('search with no match says so; cap blocks the 11th folder', (
@@ -371,6 +390,37 @@ void main() {
       await tester.pump();
       await tester.pump();
     }
+
+    testWidgets('locked folders stay readable and cannot be edited', (
+      tester,
+    ) async {
+      await startSearch(tester, [
+        'Wedding – Rach',
+        'Corporate – Harsh',
+        'folder_C',
+      ]);
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.text('Cancel search'), findsOneWidget);
+      expect(
+        tester.widget<Text>(find.text('3 folders selected')).style?.color,
+        AppColors.white70,
+      );
+      for (final label in ['Wedding – Rach', 'Corporate – Harsh', '+1 more']) {
+        final chip = tester.widget<RawChip>(
+          find.ancestor(of: find.text(label), matching: find.byType(RawChip)),
+        );
+        expect(chip.backgroundColor, AppColors.surfaceVariant);
+        expect(chip.labelStyle?.color, AppColors.textPrimary);
+        expect(chip.side?.color, AppColors.white15);
+        expect(chip.isEnabled, isTrue);
+        expect(chip.onDeleted, isNull);
+        expect(chip.onPressed, isNull);
+      }
+      await tester.tap(find.text('+1 more'));
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.text('Search folders'), findsNothing);
+      await unmount(tester);
+    });
 
     testWidgets('searching locks inputs and summarises progress', (
       tester,

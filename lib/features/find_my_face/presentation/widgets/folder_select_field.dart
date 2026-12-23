@@ -54,7 +54,7 @@ class FolderSelectField extends StatelessWidget {
                     style: AppTextStyles.bodyLarge.copyWith(
                       color: enabled
                           ? AppColors.textPrimary
-                          : AppColors.textTertiary,
+                          : AppColors.white70,
                     ),
                   ),
                 ),
