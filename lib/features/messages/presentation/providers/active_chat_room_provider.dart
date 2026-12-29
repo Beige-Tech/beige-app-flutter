@@ -1,7 +1,7 @@
 import 'package:flutter_riverpod/legacy.dart';
 
-/// `roomId` of the chat thread the user is currently viewing, or `null` when
-/// no thread is open. `ChatThreadNotifier` sets on `build` and clears in
-/// `onDispose`. Read by `ConversationListNotifier` to skip incrementing the
-/// unread badge for the room the user is actively reading.
+/// Id of the room the user can see right now, or `null`. Owned by
+/// `ChatThreadScreen`: null while the app is in the background, another
+/// screen is on top, or no thread is open. Only this room is marked read, and
+/// the inbox does not count new messages for it.
 final activeChatRoomProvider = StateProvider<String?>((_) => null);

@@ -1,5 +1,7 @@
 import 'package:flutter/foundation.dart';
 
+import 'shoot_chat.dart';
+
 @immutable
 class ConversationPreview {
   final String preview;
@@ -34,6 +36,17 @@ class Conversation {
   final int unreadCount;
   final bool isOnline;
   final String? linkedShootId;
+
+  /// Null for direct conversations.
+  final String? shootBookingId;
+
+  /// Null for direct conversations and for older rooms without a type.
+  final ShootChatType? shootChatType;
+  final ChatRoomStatus status;
+
+  /// Id of the newest message according to the server. Changes only when a
+  /// message arrives, unlike [updatedAt], which also moves on read receipts.
+  final String? lastMessageId;
   final List<String> participantIds;
 
   /// Room-level last-activity timestamp from server `updatedAt`.
@@ -49,8 +62,19 @@ class Conversation {
     this.avatarUrl,
     this.lastMessage,
     this.linkedShootId,
+    this.shootBookingId,
+    this.shootChatType,
+    this.status = ChatRoomStatus.active,
+    this.lastMessageId,
     this.updatedAt,
   });
+
+  /// Shoot rooms need a ticket to join over the socket.
+  bool get isShootRoom => shootBookingId != null;
+
+  /// False for the shoot's CP Chat and internal rooms, which clients must not
+  /// see even if the backend returns them.
+  bool get isVisible => shootChatType?.isVisibleToClient ?? true;
 
   Conversation copyWith({
     String? id,
@@ -60,6 +84,10 @@ class Conversation {
     int? unreadCount,
     bool? isOnline,
     String? linkedShootId,
+    String? shootBookingId,
+    ShootChatType? shootChatType,
+    ChatRoomStatus? status,
+    String? lastMessageId,
     List<String>? participantIds,
     DateTime? updatedAt,
   }) {
@@ -71,6 +99,10 @@ class Conversation {
       unreadCount: unreadCount ?? this.unreadCount,
       isOnline: isOnline ?? this.isOnline,
       linkedShootId: linkedShootId ?? this.linkedShootId,
+      shootBookingId: shootBookingId ?? this.shootBookingId,
+      shootChatType: shootChatType ?? this.shootChatType,
+      status: status ?? this.status,
+      lastMessageId: lastMessageId ?? this.lastMessageId,
       participantIds: participantIds ?? this.participantIds,
       updatedAt: updatedAt ?? this.updatedAt,
     );

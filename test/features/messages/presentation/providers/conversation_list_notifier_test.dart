@@ -6,7 +6,9 @@ import 'package:beige/features/messages/data/dto/conversation_dto.dart';
 import 'package:beige/features/messages/domain/entities/chat_details.dart';
 import 'package:beige/features/messages/domain/entities/chat_thread.dart';
 import 'package:beige/features/messages/domain/entities/conversation.dart';
+import 'package:beige/features/messages/domain/entities/conversation_page.dart';
 import 'package:beige/features/messages/domain/entities/message.dart';
+import 'package:beige/features/messages/domain/entities/shoot_chat.dart';
 import 'package:beige/features/messages/domain/events/chat_socket_event.dart';
 import 'package:beige/features/messages/domain/repositories/messages_repository.dart';
 import 'package:beige/features/messages/presentation/providers/conversation_list_providers.dart';
@@ -21,20 +23,24 @@ class _DriverRepo implements MessagesRepository {
   Object? listError;
 
   @override
-  Future<List<Conversation>> listConversations({String? query}) async {
+  Future<ConversationPage> listConversations({
+    String? query,
+    int page = 1,
+    ChatRoomFilter? filter,
+  }) async {
     listCalls++;
     if (listError != null) {
       throw listError!;
     }
-    return [
-      const Conversation(
+    return const ConversationPage(items: [
+      Conversation(
         id: 'room_1',
         title: 'Angela',
         unreadCount: 0,
         isOnline: false,
         participantIds: [],
       ),
-    ];
+    ]);
   }
 
   @override
@@ -51,7 +57,10 @@ class _DriverRepo implements MessagesRepository {
   Stream<ChatSocketEvent> globalEvents() => globalCtrl.stream;
 
   @override
-  Future<void> joinConversation(String conversationId) async {}
+  Future<void> joinConversation(
+    String conversationId, {
+    bool requiresTicket = false,
+  }) async {}
 
   @override
   Future<void> exitRoom(String conversationId) async {}

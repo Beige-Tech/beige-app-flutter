@@ -45,11 +45,17 @@ class PaginationEnvelope {
     throw const FormatException('Unrecognized item envelope');
   }
 
-  /// Reads `hasMore` / `has_more`, falling back to `data.length == limit`.
+  /// Reads `hasMore` / `has_more`, then `page` + `totalPages`, falling back to
+  /// `data.length == limit`.
   static bool hasMore(dynamic raw, {int? limit}) {
     if (raw is Map<String, dynamic>) {
       final v = raw['hasMore'] ?? raw['has_more'];
       if (v is bool) return v;
+      final page = int.tryParse('${raw['page']}');
+      final totalPages = int.tryParse(
+        '${raw['totalPages'] ?? raw['total_pages']}',
+      );
+      if (page != null && totalPages != null) return page < totalPages;
       if (limit != null) {
         try {
           return unwrapList(raw).length >= limit;

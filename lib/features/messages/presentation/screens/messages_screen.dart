@@ -13,9 +13,12 @@ import '../../../../shared/widgets/app_empty_state.dart';
 import '../../../../shared/widgets/skeleton.dart';
 import '../../../../shared/widgets/app_main_toolbar.dart';
 import '../../../../shared/widgets/top_message.dart';
+import '../../domain/entities/shoot_chat.dart';
 import '../providers/conversation_list_providers.dart';
 import '../routes/messages_args.dart';
+import 'widgets/chat_filter_bar.dart';
 import 'widgets/conversation_tile.dart';
+import 'widgets/load_more_row.dart';
 
 class MessagesScreen extends ConsumerStatefulWidget {
   const MessagesScreen({super.key});
@@ -40,6 +43,9 @@ class _MessagesScreenState extends ConsumerState<MessagesScreen> {
   }
 
   void _openChat(String conversationId, String contactName) {
+    // Otherwise the search field takes focus back, and the keyboard reopens,
+    // when the user returns.
+    FocusManager.instance.primaryFocus?.unfocus();
     context.pushNamed(
       RouteNames.chat,
       extra: ChatArgs(
@@ -69,6 +75,7 @@ class _MessagesScreenState extends ConsumerState<MessagesScreen> {
         state.items.isEmpty &&
         state.query.isEmpty &&
         !state.isLoading &&
+        !state.hasMore &&
         state.errorMessage == null;
 
     return AppScaffold(
@@ -76,6 +83,14 @@ class _MessagesScreenState extends ConsumerState<MessagesScreen> {
       body: Column(
         children: [
           const AppMainToolbar(title: 'Message'),
+          const SizedBox(height: AppSpacing.md),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: AppSpacing.screenH),
+            child: ChatFilterBar(
+              selected: state.filter,
+              onChanged: notifier.selectFilter,
+            ),
+          ),
           if (!hideSearch) ...[
             const SizedBox(height: AppSpacing.md),
             Padding(
@@ -98,6 +113,7 @@ class _MessagesScreenState extends ConsumerState<MessagesScreen> {
                 state: state,
                 onOpen: _openChat,
                 onRetry: notifier.refresh,
+                onLoadMore: notifier.loadMore,
               ),
             ),
           ),
@@ -130,6 +146,9 @@ class _SearchRow extends StatelessWidget {
             child: TextField(
               controller: controller,
               onChanged: onChanged,
+              // iOS applies a pending correction when focus leaves, which
+              // silently changes the query the user typed.
+              autocorrect: false,
               style: AppTextStyles.bodyMedium.copyWith(
                 color: AppColors.textPrimary,
               ),
@@ -163,18 +182,22 @@ class _ListBody extends StatelessWidget {
     required this.state,
     required this.onOpen,
     required this.onRetry,
+    required this.onLoadMore,
   });
 
   final ConversationListState state;
   final void Function(String conversationId, String contactName) onOpen;
   final Future<void> Function() onRetry;
+  final Future<void> Function() onLoadMore;
 
   @override
   Widget build(BuildContext context) {
-    if (state.isLoading && state.items.isEmpty) {
+    // Sorted on every read, so take it once.
+    final items = state.items;
+    if (state.isLoading && items.isEmpty) {
       return const ConversationListSkeleton();
     }
-    if (state.errorMessage != null && state.items.isEmpty) {
+    if (state.errorMessage != null && items.isEmpty) {
       return ListView(
         physics: const AlwaysScrollableScrollPhysics(),
         children: [
@@ -189,7 +212,7 @@ class _ListBody extends StatelessWidget {
         ],
       );
     }
-    if (state.items.isEmpty) {
+    if (items.isEmpty && !state.hasMore) {
       final isSearching = state.query.isNotEmpty;
       return LayoutBuilder(
         builder: (context, constraints) => SingleChildScrollView(
@@ -201,6 +224,12 @@ class _ListBody extends StatelessWidget {
                     icon: Icons.search_off,
                     title: 'No results',
                     description: 'No conversations match "${state.query}".',
+                  )
+                : state.filter == ChatRoomFilter.archived
+                ? const AppEmptyState(
+                    icon: Icons.archive_outlined,
+                    title: 'No archived chats',
+                    description: 'Archived conversations will appear here.',
                   )
                 : const AppEmptyState(
                     svgAsset: AppAssets.msgEmptyState,
@@ -214,7 +243,7 @@ class _ListBody extends StatelessWidget {
     }
     return ListView.separated(
       physics: const AlwaysScrollableScrollPhysics(),
-      itemCount: state.items.length,
+      itemCount: items.length + (state.hasMore ? 1 : 0),
       separatorBuilder: (_, _) => const Divider(
         color: AppColors.dividerDark,
         height: 1,
@@ -222,8 +251,16 @@ class _ListBody extends StatelessWidget {
         endIndent: AppSpacing.screenH,
       ),
       itemBuilder: (context, index) {
-        final c = state.items[index];
+        if (index == items.length) {
+          return LoadMoreRow(
+            failed: state.loadMoreFailed,
+            busy: state.isLoadingMore,
+            onLoad: onLoadMore,
+          );
+        }
+        final c = items[index];
         return ConversationTile(
+          key: ValueKey(c.id),
           conversation: c,
           onTap: () => onOpen(c.id, c.title),
         );

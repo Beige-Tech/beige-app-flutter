@@ -19,7 +19,11 @@ final _remoteMessagesSourceProvider = Provider<MessagesRemoteSource>(
 /// **Singleton** — plain `Provider`, never `autoDispose`. Owns the one
 /// `io.Socket` for the app session.
 final _socketMessagesSourceProvider = Provider<MessagesSocketSource>((ref) {
-  final source = MessagesSocketSource(ref.watch(sessionStoreProvider));
+  final source = MessagesSocketSource(
+    ref.watch(sessionStoreProvider),
+    fetchTicket: (roomId) =>
+        ref.read(_remoteMessagesSourceProvider).fetchSocketTicket(roomId),
+  );
   ref.onDispose(source.disconnect);
   return source;
 });

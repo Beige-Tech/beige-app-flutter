@@ -1,5 +1,6 @@
 import 'package:beige/features/messages/domain/entities/message.dart';
 import 'package:beige/features/messages/domain/entities/participant.dart';
+import 'package:beige/features/messages/presentation/providers/chat_drafts_provider.dart';
 import 'package:beige/features/messages/presentation/providers/chat_thread_providers.dart';
 import 'package:beige/features/messages/presentation/screens/chat_thread_screen.dart';
 import 'package:flutter/material.dart';
@@ -67,6 +68,7 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          chatDraftsProvider.overrideWithValue(ChatDrafts()),
           chatThreadProvider.overrideWith2(
             (_) => MockChatThreadNotifier(
               ChatThreadState(
@@ -180,6 +182,7 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          chatDraftsProvider.overrideWithValue(ChatDrafts()),
           chatThreadProvider.overrideWith2(
             (_) => MockChatThreadNotifier(testState),
           ),

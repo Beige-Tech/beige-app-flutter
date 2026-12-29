@@ -1,12 +1,19 @@
 import '../entities/chat_details.dart';
 import '../entities/chat_thread.dart';
-import '../entities/conversation.dart';
+import '../entities/conversation_page.dart';
 import '../entities/message.dart';
+import '../entities/shoot_chat.dart';
 import '../events/chat_socket_event.dart';
 
 /// Stable interface for messaging. Backed by REST + socket.io.
 abstract class MessagesRepository {
-  Future<List<Conversation>> listConversations({String? query});
+  /// One page of rooms, most recently updated first. A null [filter] applies
+  /// no status filter.
+  Future<ConversationPage> listConversations({
+    String? query,
+    int page = 1,
+    ChatRoomFilter? filter,
+  });
 
   Future<ChatThread> fetchThread(String conversationId, {String? cursor});
 
@@ -15,21 +22,25 @@ abstract class MessagesRepository {
   Future<Message?> fetchLatestMessage(String conversationId);
 
   /// socket.io-backed per-room event stream. UI never imports `socket_io_client`.
-  /// Caller must pair with [joinConversation]/[exitRoom] for lifecycle.
+  /// Delivers only while the room is joined.
   Stream<ChatSocketEvent> events(String conversationId);
 
   /// Cross-room event firehose for the conversation list (preview / unread
   /// refresh).
   Stream<ChatSocketEvent> globalEvents();
 
-  /// Emit `joinRoom` to backend so this client starts receiving room events.
-  /// Idempotent; safe to call before socket connect resolves.
-  Future<void> joinConversation(String conversationId);
+  /// Makes [conversationId] the one joined room, replacing any other. Does
+  /// nothing if it is already joined or joining. Safe to call before the
+  /// socket connects. Shoot rooms need [requiresTicket]. Reports back through
+  /// [RoomJoined], [RoomJoinFailed] or [RoomJoinRefused].
+  Future<void> joinConversation(
+    String conversationId, {
+    bool requiresTicket = false,
+  });
 
-  /// Socket-level room exit on screen-dispose. NOT a user-initiated "leave
-  /// chat" — that affordance does not exist per spec. Emits `leaveRoom` to
-  /// drop the per-room subscription; backend treats this as session/lifecycle
-  /// only. Called from thread-screen dispose via `ref.onDispose`.
+  /// Stops live updates for the room when its screen closes. Not a
+  /// user-initiated "leave chat", which this app does not have. The room's
+  /// [events] stream stays usable.
   Future<void> exitRoom(String conversationId);
 
   /// Composer typing pulses.

@@ -1,7 +1,8 @@
 import '../../domain/entities/chat_details.dart';
 import '../../domain/entities/chat_thread.dart';
-import '../../domain/entities/conversation.dart';
+import '../../domain/entities/conversation_page.dart';
 import '../../domain/entities/message.dart';
+import '../../domain/entities/shoot_chat.dart';
 import '../../domain/events/chat_socket_event.dart';
 import '../../domain/repositories/messages_repository.dart';
 import '../sources/messages_remote_source.dart';
@@ -14,8 +15,12 @@ class MessagesRepositoryImpl implements MessagesRepository {
   final MessagesSocketSource socket;
 
   @override
-  Future<List<Conversation>> listConversations({String? query}) {
-    return remote.listConversations(query: query);
+  Future<ConversationPage> listConversations({
+    String? query,
+    int page = 1,
+    ChatRoomFilter? filter,
+  }) {
+    return remote.listConversations(query: query, page: page, filter: filter);
   }
 
   @override
@@ -39,8 +44,11 @@ class MessagesRepositoryImpl implements MessagesRepository {
   }
 
   @override
-  Future<void> joinConversation(String conversationId) {
-    return socket.joinRoom(conversationId);
+  Future<void> joinConversation(
+    String conversationId, {
+    bool requiresTicket = false,
+  }) {
+    return socket.joinRoom(conversationId, requiresTicket: requiresTicket);
   }
 
   @override

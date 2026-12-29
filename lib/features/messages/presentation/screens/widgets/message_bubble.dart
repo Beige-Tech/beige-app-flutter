@@ -10,29 +10,31 @@ import '../../../../../app/spacing.dart';
 import '../../../../../app/text_styles.dart';
 import '../../../../../shared/util/role_label.dart';
 import '../../../domain/entities/message.dart';
+import 'message_sender.dart';
 
-const double _avatarDiameter = 40;
-const double _bubbleRadius = 16;
+const double _imageWidth = 220;
 
-/// Text or system message bubble. Audio variant lives in `audio_bubble.dart`.
+/// Text, image or system message bubble. Audio lives in `audio_bubble.dart`.
 class MessageBubble extends StatelessWidget {
   const MessageBubble({
     super.key,
     required this.message,
     required this.isMine,
-    required this.showSenderHeader,
     this.senderRole,
     this.senderName,
+    this.onTap,
   });
 
   final Message message;
   final bool isMine;
-  final bool showSenderHeader;
   final String? senderRole;
 
   /// Resolved from chat-details `participants.items` via id match. Falls back
   /// to `message.senderName` when null/empty.
   final String? senderName;
+
+  /// Starts a reply. Null when the message cannot be replied to.
+  final VoidCallback? onTap;
 
   String get _displayName {
     if (senderName != null && senderName!.isNotEmpty) return senderName!;
@@ -45,23 +47,20 @@ class MessageBubble extends StatelessWidget {
     if (message.type == MessageType.system) {
       return _SystemNotice(text: message.body ?? '');
     }
-    final maxBubbleWidth = MediaQuery.sizeOf(context).width * 0.72;
+    final maxBubbleWidth = MediaQuery.sizeOf(context).width * 0.78;
     return Padding(
       padding: const EdgeInsets.symmetric(
         horizontal: AppSpacing.screenH,
         vertical: AppSpacing.xs,
       ),
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.end,
         mainAxisAlignment: isMine
             ? MainAxisAlignment.end
             : MainAxisAlignment.start,
         children: [
           if (!isMine) ...[
-            if (showSenderHeader)
-              _InitialsAvatar(name: _displayName)
-            else
-              const SizedBox(width: _avatarDiameter),
+            MessageSenderAvatar(name: _displayName),
             const SizedBox(width: AppSpacing.sm),
           ],
           Flexible(
@@ -71,23 +70,25 @@ class MessageBubble extends StatelessWidget {
                   : CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                if (!isMine && showSenderHeader) ...[
-                  _SenderHeader(name: _displayName, role: senderRole),
-                  const SizedBox(height: AppSpacing.xxs),
-                ],
                 Semantics(
+                  container: true,
+                  button: onTap != null,
                   label: _semanticLabel(),
-                  child: ConstrainedBox(
-                    constraints: BoxConstraints(maxWidth: maxBubbleWidth),
-                    child: _Bubble(message: message, isMine: isMine),
+                  onTapHint: onTap == null ? null : 'reply',
+                  onTap: onTap,
+                  excludeSemantics: true,
+                  child: GestureDetector(
+                    onTap: onTap,
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: maxBubbleWidth),
+                      child: _bubble(),
+                    ),
                   ),
                 ),
                 if (message.reactions.isNotEmpty) ...[
                   const SizedBox(height: AppSpacing.xxs),
                   _ReactionsRow(reactions: message.reactions),
                 ],
-                const SizedBox(height: AppSpacing.xxs),
-                _BubbleMeta(message: message, isMine: isMine),
               ],
             ),
           ),
@@ -96,157 +97,82 @@ class MessageBubble extends StatelessWidget {
     );
   }
 
-  String _semanticLabel() {
-    final body = message.isDeleted
-        ? 'This message was deleted'
-        : (message.body ?? 'Attachment message');
-    final sender = isMine ? 'You' : _displayName;
-    return '$sender: $body';
-  }
-}
-
-class _InitialsAvatar extends StatelessWidget {
-  const _InitialsAvatar({required this.name});
-
-  final String name;
-
-  String get _initials {
-    final trimmed = name.trim();
-    if (trimmed.isEmpty) return '?';
-    final parts = trimmed.split(RegExp(r'\s+'));
-    if (parts.length >= 2) {
-      return '${parts.first[0]}${parts.last[0]}'.toUpperCase();
-    }
-    return parts.first[0].toUpperCase();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: _avatarDiameter,
-      height: _avatarDiameter,
-      decoration: const BoxDecoration(
-        color: AppColors.primary20,
-        shape: BoxShape.circle,
-      ),
-      alignment: Alignment.center,
-      child: Text(
-        _initials,
-        style: AppTextStyles.caption.copyWith(
-          color: AppColors.primary,
-          fontWeight: FontWeight.w600,
-        ),
-      ),
-    );
-  }
-}
-
-class _SenderHeader extends StatelessWidget {
-  const _SenderHeader({required this.name, this.role});
-
-  final String name;
-  final String? role;
-
-  @override
-  Widget build(BuildContext context) {
-    final formattedRole = roleLabel(role);
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.baseline,
-      textBaseline: TextBaseline.alphabetic,
-      children: [
-        Text(
-          name,
-          style: AppTextStyles.bodySmall.copyWith(
-            color: AppColors.textPrimary,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-        if (formattedRole.isNotEmpty) ...[
-          const SizedBox(width: AppSpacing.xs),
-          Text(
-            '($formattedRole)',
-            style: AppTextStyles.caption.copyWith(
-              color: AppColors.textTertiary,
-            ),
-          ),
-        ],
-      ],
-    );
-  }
-}
-
-class _Bubble extends StatelessWidget {
-  const _Bubble({required this.message, required this.isMine});
-
-  final Message message;
-  final bool isMine;
-
-  @override
-  Widget build(BuildContext context) {
-    final bg = isMine ? AppColors.primary : AppColors.surfaceMid;
-    final fg = isMine ? AppColors.onPrimary : AppColors.textPrimary;
-
-    if (message.isDeleted) {
-      return Container(
-        padding: const EdgeInsets.symmetric(
-          horizontal: AppSpacing.md,
-          vertical: AppSpacing.smd,
-        ),
-        decoration: BoxDecoration(
-          color: bg,
-          borderRadius: BorderRadius.only(
-            topLeft: Radius.circular(isMine ? _bubbleRadius : 0),
-            topRight: Radius.circular(isMine ? 0 : _bubbleRadius),
-            bottomLeft: const Radius.circular(_bubbleRadius),
-            bottomRight: const Radius.circular(_bubbleRadius),
-          ),
-        ),
-        child: Text(
-          'This message was deleted',
-          style: AppTextStyles.bodyMedium.copyWith(
-            color: fg.withValues(alpha: 0.6),
-            fontStyle: FontStyle.italic,
-          ),
-        ),
-      );
-    }
-    if (message.type == MessageType.image && message.file != null) {
-      return _ImageContent(file: message.file!);
-    }
+  Widget _bubble() {
     return Container(
       padding: const EdgeInsets.symmetric(
         horizontal: AppSpacing.md,
         vertical: AppSpacing.smd,
       ),
       decoration: BoxDecoration(
-        color: bg,
-        borderRadius: BorderRadius.only(
-          topLeft: Radius.circular(isMine ? _bubbleRadius : 0),
-          topRight: Radius.circular(isMine ? 0 : _bubbleRadius),
-          bottomLeft: const Radius.circular(_bubbleRadius),
-          bottomRight: const Radius.circular(_bubbleRadius),
-        ),
+        color: isMine ? AppColors.primary : AppColors.surfaceMid,
+        borderRadius: messageBubbleRadius(isMine: isMine),
       ),
       child: IntrinsicWidth(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (message.replyTo != null) ...[
+            if (!isMine) ...[
+              MessageSenderName(name: _displayName, role: senderRole),
+              const SizedBox(height: AppSpacing.xs),
+            ],
+            if (message.replyTo != null && !message.isDeleted) ...[
               _ReplyPreview(preview: message.replyTo!, isMine: isMine),
               const SizedBox(height: AppSpacing.xs),
             ],
-            Text(
-              message.body ?? '',
-              style: AppTextStyles.bodyMedium.copyWith(color: fg),
+            _content(),
+            const SizedBox(height: AppSpacing.xxs),
+            Align(
+              alignment: Alignment.centerRight,
+              child: _BubbleMeta(message: message, isMine: isMine),
             ),
           ],
         ),
       ),
     );
   }
+
+  Widget _content() {
+    final color = isMine ? AppColors.onPrimary : AppColors.textPrimary;
+    if (message.isDeleted) {
+      return Text(
+        'This message was deleted',
+        style: AppTextStyles.bodyMedium.copyWith(
+          color: color.withValues(alpha: 0.6),
+          fontStyle: FontStyle.italic,
+        ),
+      );
+    }
+    if (message.type == MessageType.image && message.file != null) {
+      return _ImageContent(file: message.file!);
+    }
+    return Text(
+      message.body ?? '',
+      style: AppTextStyles.bodyMedium.copyWith(color: color),
+    );
+  }
+
+  String _semanticLabel() {
+    final body = message.isDeleted
+        ? 'This message was deleted'
+        : (message.body ?? 'Attachment message');
+    final role = roleLabel(senderRole);
+    final sender = isMine
+        ? 'You'
+        : (role.isEmpty ? _displayName : '$_displayName, $role');
+    final reply = message.replyTo;
+    return [
+      '$sender: $body',
+      if (reply != null && !message.isDeleted)
+        'replying to ${reply.senderName}: ${reply.body ?? 'attachment'}',
+      if (message.isEdited) 'edited',
+      _formatTime(message.sentAt),
+      if (message.deliveryStatus == DeliveryStatus.failed) 'not sent',
+    ].join(', ');
+  }
 }
+
+String _formatTime(DateTime time) => DateFormat('h:mm a').format(time);
 
 /// Quoted-message strip rendered above the bubble body when the current
 /// message is a reply. Author name + one-line body preview; image/file
@@ -301,17 +227,14 @@ class _ReplyPreview extends StatelessWidget {
             preview.senderName.isNotEmpty ? preview.senderName : 'Message',
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: AppTextStyles.caption.copyWith(
-              color: nameColor,
-              fontWeight: FontWeight.w600,
-            ),
+            style: AppTextStyles.buttonSmall.copyWith(color: nameColor),
           ),
-          const SizedBox(height: 2),
+          const SizedBox(height: AppSpacing.xxxs),
           Text(
             _previewText,
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
-            style: AppTextStyles.caption.copyWith(color: bodyColor),
+            style: AppTextStyles.bodySmall.copyWith(color: bodyColor),
           ),
         ],
       ),
@@ -319,42 +242,8 @@ class _ReplyPreview extends StatelessWidget {
   }
 }
 
-class _ImageContent extends StatelessWidget {
-  const _ImageContent({required this.file});
-
-  final MessageFile file;
-
-  bool get _isLocal => !file.url.startsWith('http');
-
-  @override
-  Widget build(BuildContext context) {
-    return ClipRRect(
-      borderRadius: AppRadii.mdAll,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxHeight: 220, minWidth: 160),
-        child: _isLocal
-            ? Image.file(File(file.url), fit: BoxFit.cover)
-            : CachedNetworkImage(
-                imageUrl: file.url,
-                fit: BoxFit.cover,
-                placeholder: (_, _) =>
-                    Container(color: AppColors.surfaceMid, height: 160),
-                errorWidget: (_, _, _) => Container(
-                  color: AppColors.surfaceMid,
-                  height: 160,
-                  child: const Icon(
-                    Icons.broken_image_outlined,
-                    color: AppColors.textTertiary,
-                  ),
-                ),
-              ),
-      ),
-    );
-  }
-}
-
 /// Compact reaction strip below the bubble body — one pill per unique emoji
-/// with a small count when >1 reactor. Mirrors WhatsApp's clustered style.
+/// with a small count when >1 reactor.
 class _ReactionsRow extends StatelessWidget {
   const _ReactionsRow({required this.reactions});
 
@@ -371,7 +260,7 @@ class _ReactionsRow extends StatelessWidget {
             Container(
               padding: const EdgeInsets.symmetric(
                 horizontal: AppSpacing.xs,
-                vertical: 2,
+                vertical: AppSpacing.xxxs,
               ),
               decoration: BoxDecoration(
                 color: AppColors.surfaceMid,
@@ -381,9 +270,9 @@ class _ReactionsRow extends StatelessWidget {
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text(entry.key, style: const TextStyle(fontSize: 12)),
+                  Text(entry.key, style: AppTextStyles.bodySmall),
                   if (entry.value.length > 1) ...[
-                    const SizedBox(width: 2),
+                    const SizedBox(width: AppSpacing.xxxs),
                     Text(
                       '${entry.value.length}',
                       style: AppTextStyles.caption.copyWith(
@@ -407,17 +296,22 @@ class _BubbleMeta extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = AppColors.textTertiary;
+    final color = isMine
+        ? AppColors.onPrimary.withValues(alpha: 0.78)
+        : AppColors.white60;
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
         if (message.isEdited) ...[
-          Text('edited', style: AppTextStyles.caption.copyWith(color: color)),
+          Text(
+            'edited',
+            style: AppTextStyles.labelSmall.copyWith(color: color),
+          ),
           const SizedBox(width: AppSpacing.xxs),
         ],
         Text(
-          DateFormat('hh:mm a').format(message.sentAt),
-          style: AppTextStyles.caption.copyWith(color: color),
+          _formatTime(message.sentAt),
+          style: AppTextStyles.labelSmall.copyWith(color: color),
         ),
         if (isMine) ...[
           const SizedBox(width: AppSpacing.xxs),
@@ -471,13 +365,66 @@ class _SystemNotice extends StatelessWidget {
         vertical: AppSpacing.sm,
       ),
       child: Center(
-        child: Text(
-          display,
-          style: AppTextStyles.bodySmall.copyWith(
-            color: AppColors.textTertiary,
+        child: Container(
+          padding: const EdgeInsets.symmetric(
+            horizontal: AppSpacing.md,
+            vertical: AppSpacing.xs,
           ),
-          textAlign: TextAlign.center,
+          decoration: BoxDecoration(
+            color: AppColors.surfaceMid,
+            borderRadius: AppRadii.xxlAll,
+            border: Border.all(color: AppColors.dividerDark),
+          ),
+          child: Text(
+            display,
+            style: AppTextStyles.bodySmall.copyWith(
+              color: AppColors.textSecondary,
+              fontStyle: FontStyle.italic,
+            ),
+            textAlign: TextAlign.center,
+          ),
         ),
+      ),
+    );
+  }
+}
+
+/// Image message bubble content — full-bleed cached image with rounded
+/// corners. Falls back to file-system path when the URL is a local optimistic
+/// preview, otherwise streams via `CachedNetworkImage`.
+class _ImageContent extends StatelessWidget {
+  const _ImageContent({required this.file});
+
+  final MessageFile file;
+
+  bool get _isLocal => !file.url.startsWith('http');
+
+  @override
+  Widget build(BuildContext context) {
+    return ClipRRect(
+      borderRadius: AppRadii.mdAll,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(
+          minWidth: _imageWidth,
+          maxWidth: _imageWidth,
+          maxHeight: 220,
+        ),
+        child: _isLocal
+            ? Image.file(File(file.url), fit: BoxFit.cover)
+            : CachedNetworkImage(
+                imageUrl: file.url,
+                fit: BoxFit.cover,
+                placeholder: (_, _) =>
+                    Container(color: AppColors.surfaceMid, height: 160),
+                errorWidget: (_, _, _) => Container(
+                  color: AppColors.surfaceMid,
+                  height: 160,
+                  child: const Icon(
+                    Icons.broken_image_outlined,
+                    color: AppColors.textTertiary,
+                  ),
+                ),
+              ),
       ),
     );
   }

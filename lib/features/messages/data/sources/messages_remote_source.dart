@@ -8,9 +8,10 @@ import '../../../../core/network/exceptions/exception_handler.dart';
 import '../../../../core/session/session_store.dart';
 import '../../domain/entities/chat_details.dart';
 import '../../domain/entities/chat_thread.dart';
-import '../../domain/entities/conversation.dart';
+import '../../domain/entities/conversation_page.dart';
 import '../../domain/entities/message.dart';
-import '../../domain/util/conversation_sort.dart';
+import '../../domain/entities/shoot_chat.dart';
+import '../../domain/entities/socket_ticket.dart';
 import '../dto/chat_details_dto.dart';
 import '../dto/conversation_dto.dart';
 import '../dto/message_dto.dart';
@@ -52,23 +53,57 @@ class MessagesRemoteSource {
     }
   }
 
-  Future<List<Conversation>> listConversations({String? query}) {
+  /// One page of rooms, most recently updated first. A null [filter] omits
+  /// `status`.
+  Future<ConversationPage> listConversations({
+    String? query,
+    int page = 1,
+    int limit = 20,
+    ChatRoomFilter? filter,
+  }) {
     return _guard(() async {
       final userId = await _currentUserId();
       final resp = await _dio.get<dynamic>(
         ApiEndpoints.chatRooms,
         queryParameters: {
-          'page': 1,
-          'limit': 50,
+          'page': page,
+          'limit': limit,
           'sortBy': 'updatedAt:desc',
+          if (filter != null) 'status': filter.name,
           if (query != null && query.isNotEmpty) 'search': query,
         },
       );
       final rooms = PaginationEnvelope.unwrapList(resp.data);
-      final list = rooms
-          .map((r) => ConversationDto.fromRestJson(r, currentUserId: userId))
-          .toList();
-      return sortConversationsByActivityDesc(list);
+      return ConversationPage(
+        items: rooms
+            .map((r) => ConversationDto.fromRestJson(r, currentUserId: userId))
+            .toList(growable: false),
+        page: page,
+        hasMore: PaginationEnvelope.hasMore(resp.data, limit: limit),
+      );
+    });
+  }
+
+  /// Authorizes one socket join for a shoot room. Never log the result.
+  Future<SocketTicket> fetchSocketTicket(String roomId) {
+    return _guard(() async {
+      final resp = await _dio.post<dynamic>(
+        ApiEndpoints.chatSocketTicket(roomId),
+        data: const <String, dynamic>{},
+        // The socket source retries with its own limit.
+        options: Options(extra: const {'skipRetry': true}),
+      );
+      final json = PaginationEnvelope.unwrapItem(resp.data);
+      final ticket = json['ticket'];
+      if (ticket is! String || ticket.isEmpty) {
+        throw const FormatException('Socket ticket missing from response');
+      }
+      return SocketTicket(
+        value: ticket,
+        expiresIn: Duration(
+          seconds: int.tryParse('${json['expires_in']}') ?? 600,
+        ),
+      );
     });
   }
 
@@ -121,6 +156,10 @@ class MessagesRemoteSource {
     });
   }
 
+  /// Turns off automatic retries. After a timeout the server may already have
+  /// saved the request, and a retry would post the message again.
+  static const Map<String, dynamic> _sendOnce = {'skipRetry': true};
+
   Future<Message> sendText(
     String conversationId,
     String body, {
@@ -143,6 +182,7 @@ class MessagesRemoteSource {
           },
           'replyTo': (replyToId == null || replyToId.isEmpty) ? '' : replyToId,
         },
+        options: Options(extra: {..._sendOnce}),
       );
       final json = PaginationEnvelope.unwrapItem(resp.data);
       return MessageDto.fromRestJson(json, currentUserId: userId);
@@ -163,6 +203,7 @@ class MessagesRemoteSource {
       final userId = user?.id ?? '';
       await _dio.post<dynamic>(
         ApiEndpoints.chatMessageReaction(messageId),
+        options: Options(extra: {..._sendOnce}),
         data: {
           'emoji': emoji,
           'roomId': roomId,
@@ -228,7 +269,10 @@ class MessagesRemoteSource {
       final resp = await _dio.post<dynamic>(
         ApiEndpoints.chatUpload(conversationId),
         data: form,
-        options: Options(contentType: 'multipart/form-data'),
+        options: Options(
+          contentType: 'multipart/form-data',
+          extra: {..._sendOnce},
+        ),
       );
       final json = PaginationEnvelope.unwrapItem(resp.data);
       return MessageDto.fromRestJson(json, currentUserId: userId);

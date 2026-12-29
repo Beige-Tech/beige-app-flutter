@@ -4,7 +4,9 @@ import 'package:flutter/foundation.dart';
 import 'package:socket_io_client/socket_io_client.dart' as io;
 
 import '../../../../config/env.dart';
+import '../../../../core/network/exceptions/app_exception.dart';
 import '../../../../core/session/session_store.dart';
+import '../../domain/entities/socket_ticket.dart';
 import '../../domain/events/chat_socket_event.dart';
 import '../dto/conversation_dto.dart';
 import '../dto/message_dto.dart';
@@ -17,9 +19,20 @@ import '../dto/message_dto.dart';
 ///
 /// Transport + event taxonomy mirrors `web-chat-socket-reference.md`.
 class MessagesSocketSource {
-  MessagesSocketSource(this._session);
+  MessagesSocketSource(
+    this._session, {
+    required Future<SocketTicket> Function(String roomId) fetchTicket,
+    io.Socket Function(String url, Map<String, dynamic> options)? createSocket,
+  }) : _fetchTicket = fetchTicket,
+       _createSocket = createSocket ?? io.io;
 
   final SessionStore _session;
+
+  /// Tickets are issued per user and room, and are never cached or reused.
+  final Future<SocketTicket> Function(String roomId) _fetchTicket;
+
+  final io.Socket Function(String url, Map<String, dynamic> options)
+  _createSocket;
 
   io.Socket? _socket;
   UserSnapshot? _user;
@@ -38,15 +51,30 @@ class MessagesSocketSource {
   bool _hasConnectedBefore = false;
   bool _wasDisconnected = false;
 
-  /// Per-room broadcast streams. Lazily created in [events]. Cleaned up
-  /// in [leaveRoom] + [disconnect].
+  /// Per-room broadcast streams. Created by [events], removed when the last
+  /// listener cancels. Independent of which room is joined.
   final Map<String, StreamController<ChatSocketEvent>> _roomControllers = {};
 
-  /// Rooms the client wants to be in. Source of truth for reconnect — every
-  /// successful `onConnect` replays `joinRoom` for each id here so the backend
-  /// keeps fanning events to this socket. socket.io v4 does **not** auto-rejoin
-  /// rooms on reconnect; we have to.
-  final Set<String> _activeRoomIds = <String>{};
+  /// The one room this client wants to be in: the server allows a single chat
+  /// room per socket. Rejoined after every reconnect.
+  ({String id, bool requiresTicket})? _wantedRoom;
+
+  /// Identifies the newest join attempt. A slow ticket for a room the user
+  /// has already left must never be sent.
+  int _joinSeq = 0;
+  int _failedJoins = 0;
+  bool _awaitingJoinReply = false;
+  Timer? _joinTimer;
+
+  /// True from the start of a join until it is cancelled or gives up, so a
+  /// repeated [joinRoom] for the same room does not start another.
+  bool _isJoinedOrJoining = false;
+
+  static const int _maxJoinAttempts = 3;
+  static const Duration _joinRetryDelay = Duration(seconds: 1);
+
+  /// How long to wait for `roomJoined` before assuming the join worked.
+  static const Duration _joinReplyTimeout = Duration(seconds: 5);
 
   /// Bypasses per-room routing — receives every event regardless of room.
   /// Used by the conversation-list notifier for preview/unread refresh.
@@ -87,66 +115,132 @@ class MessagesSocketSource {
         .enableReconnection()
         .setReconnectionDelay(2000)
         .setReconnectionDelayMax(15000)
+        // Force a fresh Manager on every call. `socket_io_client` caches
+        // Managers by URL — after user A logout the disposed manager stays in
+        // the cache, so user B's `io.io()` returns the broken instance and
+        // never reconnects. `forceNew` bypasses the Manager cache.
+        .enableForceNew()
         .build();
-    // Force a fresh Manager on every call. `socket_io_client` caches Managers
-    // by URL — after user A logout the disposed manager stays in the cache,
-    // so user B's `io.io()` returns the broken instance and never reconnects.
-    // `forceNew` bypasses the Manager cache (option not exposed by
-    // `OptionBuilder` in v2.x; passed via the raw options map).
-    options['forceNew'] = true;
-    final socket = io.io(Env.socketUrl, options);
+    final socket = _createSocket(Env.socketUrl, options);
 
     _socket = socket;
     _bindLifecycle(socket);
     _bindServerEvents(socket);
   }
 
-  /// Join the per-user notification room + the selected chat room.
-  /// Safe to call before [connect] resolves — handshake replays on reconnect
-  /// via the cached `_user` snapshot.
-  ///
-  /// Adds [conversationId] to [_activeRoomIds] so reconnect can replay.
-  Future<void> joinRoom(String conversationId) async {
-    _activeRoomIds.add(conversationId);
-    final user = _user ?? await _session.readUser();
-    if (user == null) return;
-    _emitJoinRoom(conversationId, user);
-  }
-
-  /// Best-effort leave — closes the per-room stream regardless of socket
-  /// state. Backend may or may not support an explicit `leaveRoom` event;
-  /// emit anyway and let the server ignore unknown events.
-  ///
-  /// Removes [conversationId] from [_activeRoomIds] so reconnect skips it.
-  Future<void> leaveRoom(String conversationId) async {
-    _activeRoomIds.remove(conversationId);
-    _socket?.emit('leaveRoom', {'roomId': conversationId});
-    await _roomControllers.remove(conversationId)?.close();
-  }
-
-  void _emitJoinRoom(String roomId, UserSnapshot user) {
-    if (kDebugMode) {
-      debugPrint(
-        '[sock] EMIT joinRoom roomId=$roomId '
-        'connected=${_socket?.connected}',
-      );
+  /// Makes [conversationId] the joined room, replacing any other. Safe to call
+  /// before [connect] resolves: the join runs once the socket connects. Does
+  /// nothing if the room is already joined or joining.
+  Future<void> joinRoom(
+    String conversationId, {
+    bool requiresTicket = false,
+  }) async {
+    final wanted = (id: conversationId, requiresTicket: requiresTicket);
+    final previous = _wantedRoom;
+    if (previous == wanted && _isJoinedOrJoining) return;
+    if (previous != null && previous.id != conversationId) {
+      unawaited(leaveRoom(previous.id));
     }
-    _socket?.emit('joinRoom', {
-      'roomId': roomId,
-      'userId': user.id,
-      'userName': user.name ?? '',
-    });
+    _wantedRoom = wanted;
+    _failedJoins = 0;
+    await _join();
+  }
+
+  /// Stops live events for the room. Its [events] stream stays open for
+  /// listeners whose screen is still on the stack.
+  Future<void> leaveRoom(String conversationId) async {
+    if (_wantedRoom?.id == conversationId) {
+      _wantedRoom = null;
+      _cancelJoin();
+    }
+    _emit('leaveRoom', {'roomId': conversationId});
+  }
+
+  void _cancelJoin() {
+    _joinSeq++;
+    _isJoinedOrJoining = false;
+    _awaitingJoinReply = false;
+    _joinTimer?.cancel();
+    _joinTimer = null;
+  }
+
+  Future<void> _join() async {
+    _cancelJoin();
+    final seq = _joinSeq;
+    final room = _wantedRoom;
+    final user = _user;
+    // Not connected yet: `onConnect` runs this again.
+    if (room == null || user == null || _socket?.connected != true) return;
+
+    _isJoinedOrJoining = true;
+    try {
+      final ticket = room.requiresTicket ? await _fetchTicket(room.id) : null;
+      if (seq != _joinSeq || _socket?.connected != true) return;
+      _awaitingJoinReply = true;
+      _joinTimer = Timer(_joinReplyTimeout, () => _onJoined(room.id));
+      _emit('joinRoom', {
+        'roomId': room.id,
+        'userId': user.id,
+        'userName': user.name ?? '',
+        if (ticket != null) 'ticket': ticket.value,
+      });
+    } catch (e) {
+      if (seq != _joinSeq) return;
+      if (e is ForbiddenException || e is NotFoundException) {
+        _wantedRoom = null;
+        _cancelJoin();
+        _fan(room.id, RoomJoinRefused(room.id));
+        return;
+      }
+      // Type only: never risk logging a ticket.
+      debugPrint(
+        '[sock] ticket request failed room=${room.id} (${e.runtimeType})',
+      );
+      _retryJoin(room.id);
+    }
+  }
+
+  void _onJoined(String roomId) {
+    _awaitingJoinReply = false;
+    _joinTimer?.cancel();
+    _failedJoins = 0;
+    _fan(roomId, RoomJoined(roomId));
+  }
+
+  /// Tries again with a new ticket, then reports the failure.
+  void _retryJoin(String roomId) {
+    _cancelJoin();
+    _failedJoins++;
+    if (_failedJoins >= _maxJoinAttempts) {
+      _fan(roomId, RoomJoinFailed(roomId));
+      return;
+    }
+    _isJoinedOrJoining = true;
+    _joinTimer = Timer(_joinRetryDelay * _failedJoins, _join);
+  }
+
+  /// Sends only while connected. The client library would otherwise queue the
+  /// event and replay it on reconnect, by which time it is out of date.
+  void _emit(String event, Map<String, dynamic> data) {
+    final socket = _socket;
+    if (socket != null && socket.connected) socket.emit(event, data);
   }
 
   /// Per-room event stream. Broadcast so multiple listeners (notifier +
   /// debug overlay) can subscribe.
   Stream<ChatSocketEvent> events(String conversationId) {
-    return _roomControllers
-        .putIfAbsent(
-          conversationId,
-          () => StreamController<ChatSocketEvent>.broadcast(),
-        )
-        .stream;
+    final existing = _roomControllers[conversationId];
+    if (existing != null) return existing.stream;
+    late final StreamController<ChatSocketEvent> controller;
+    controller = StreamController<ChatSocketEvent>.broadcast(
+      onCancel: () {
+        if (identical(_roomControllers[conversationId], controller)) {
+          _roomControllers.remove(conversationId);
+        }
+      },
+    );
+    _roomControllers[conversationId] = controller;
+    return controller.stream;
   }
 
   /// Global event firehose for cross-room listeners (conversation list).
@@ -156,7 +250,7 @@ class MessagesSocketSource {
   void emitTyping(String conversationId) {
     final user = _user;
     if (user == null) return;
-    _socket?.emit('userTyping', {
+    _emit('userTyping', {
       'roomId': conversationId,
       'userId': user.id,
       'userName': user.name ?? '',
@@ -166,7 +260,7 @@ class MessagesSocketSource {
   void emitStopTyping(String conversationId) {
     final user = _user;
     if (user == null) return;
-    _socket?.emit('stopTyping', {'roomId': conversationId, 'userId': user.id});
+    _emit('stopTyping', {'roomId': conversationId, 'userId': user.id});
   }
 
   /// Disconnect + close all per-room streams. Called on logout via
@@ -178,13 +272,15 @@ class MessagesSocketSource {
     _socket?.dispose();
     _socket = null;
     _user = null;
-    _activeRoomIds.clear();
+    _wantedRoom = null;
+    _cancelJoin();
     _hasConnectedBefore = false;
     _wasDisconnected = false;
-    for (final ctrl in _roomControllers.values) {
-      await ctrl.close();
-    }
+    final controllers = [..._roomControllers.values];
     _roomControllers.clear();
+    for (final controller in controllers) {
+      await controller.close();
+    }
   }
 
   // ═══════════════════════════════════════════════════════════════════════
@@ -202,10 +298,7 @@ class MessagesSocketSource {
       final user = _user;
       if (user == null) return;
       if (kDebugMode) {
-        debugPrint(
-          '[sock] CONNECT id=${socket.id} '
-          'activeRooms=$_activeRoomIds',
-        );
+        debugPrint('[sock] CONNECT id=${socket.id} room=${_wantedRoom?.id}');
       }
       // Auto-join notification room on every (re)connect so unread counts
       // resume after transient drops.
@@ -213,12 +306,10 @@ class MessagesSocketSource {
         'userId': user.id,
         if (user.role != null) 'userRole': user.role,
       });
-      // socket.io v4 does not auto-rejoin chat rooms after reconnect —
-      // replay every active join so the backend resumes fanning room events
-      // to this socket.id.
-      for (final roomId in _activeRoomIds) {
-        _emitJoinRoom(roomId, user);
-      }
+      // Rooms are not restored after a reconnect, and the old ticket may have
+      // expired, so join again from scratch.
+      _failedJoins = 0;
+      unawaited(_join());
       // Broadcast reconnect signal (only after prior successful connect +
       // an intervening disconnect) so the conversation list can force a
       // catch-up refresh for events missed during the outage.
@@ -230,9 +321,8 @@ class MessagesSocketSource {
     });
 
     if (kDebugMode) {
-      socket.onAny((event, _) {
-        debugPrint('[sock] ANY event=$event');
-      });
+      // Name only: payloads can carry tickets and private messages.
+      socket.onAny((event, _) => debugPrint('[sock] ANY event=$event'));
     }
 
     socket.onConnectError((data) {
@@ -243,13 +333,9 @@ class MessagesSocketSource {
       _emitSocketError('Socket error: $data');
     });
 
-    socket.onReconnect((_) {
-      // No-op: onConnect already replays joinNotificationRoom + clears
-      // error suppression.
-    });
-
     socket.onDisconnect((reason) {
       _wasDisconnected = true;
+      _cancelJoin();
       if (kDebugMode) {
         debugPrint('[MessagesSocketSource] disconnected: $reason');
       }
@@ -269,14 +355,25 @@ class MessagesSocketSource {
   }
 
   void _bindServerEvents(io.Socket socket) {
+    socket.on('roomJoined', (raw) {
+      final p = _asMap(raw);
+      final wanted = _wantedRoom?.id;
+      final roomId = (p?['roomId'] ?? p?['chat_room_id'])?.toString() ?? wanted;
+      // A late answer about a room the user already left.
+      if (wanted == null || roomId != wanted) return;
+      if (p?['success'] == false) {
+        // Never log the payload: it may echo the ticket.
+        debugPrint('[sock] join rejected room=$wanted');
+        _retryJoin(wanted);
+      } else if (_awaitingJoinReply) {
+        _onJoined(wanted);
+      }
+    });
+
     socket.on('message', (raw) {
       final payload = _asMap(raw);
       if (kDebugMode) {
-        debugPrint(
-          '[sock] RECV message '
-          'roomControllers=${_roomControllers.keys.toList()} '
-          'activeRooms=$_activeRoomIds',
-        );
+        debugPrint('[sock] RECV message room=${_wantedRoom?.id}');
       }
       if (payload == null) return;
       final roomId = (payload['roomId'] ?? payload['chat_room_id'])?.toString();
@@ -330,7 +427,7 @@ class MessagesSocketSource {
 
     socket.on('chatRoomCreated', (raw) {
       if (kDebugMode) {
-        debugPrint('[sock] RECV chatRoomCreated raw=$raw');
+        debugPrint('[sock] RECV chatRoomCreated');
       }
       final p = _asMap(raw);
       if (p == null) return;
@@ -341,8 +438,7 @@ class MessagesSocketSource {
       );
       if (kDebugMode) {
         debugPrint(
-          '[sock] chatRoomCreated parsed conversationId=${conversation.id} '
-          'title=${conversation.title} participantIds=${conversation.participantIds}',
+          '[sock] chatRoomCreated parsed conversationId=${conversation.id}',
         );
       }
       _fan(conversation.id, ChatRoomCreated(conversation));

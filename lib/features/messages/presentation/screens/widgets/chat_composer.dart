@@ -12,8 +12,8 @@ import '../../../../../app/text_styles.dart';
 /// clients (WhatsApp ≈ 3s).
 const Duration kComposerTypingIdle = Duration(seconds: 3);
 
-/// Composer row — text field + always-visible Send button. Send is disabled
-/// when the field is empty so the affordance stays predictable.
+/// Composer row — text field + send button. Send is the only trailing
+/// affordance; it dims when the field is empty.
 class ChatComposer extends StatefulWidget {
   const ChatComposer({
     super.key,
@@ -21,10 +21,18 @@ class ChatComposer extends StatefulWidget {
     required this.onSendText,
     this.onTypingPulse,
     this.onTypingStop,
+    this.maxLines = 5,
+    this.focusNode,
   });
 
   final TextEditingController controller;
   final ValueChanged<String> onSendText;
+
+  final int maxLines;
+
+  /// Lets the owner focus the field, e.g. when a reply starts. Not disposed
+  /// here.
+  final FocusNode? focusNode;
 
   /// Fires once when text becomes non-empty after being empty, then is
   /// suppressed until [onTypingStop] runs.
@@ -49,7 +57,7 @@ class _ChatComposerState extends State<ChatComposer> {
   @override
   void initState() {
     super.initState();
-    _inputFocus = FocusNode();
+    _inputFocus = widget.focusNode ?? FocusNode();
     _inputFocus.addListener(_onFocusChanged);
     widget.controller.addListener(_onChanged);
     _hasText = widget.controller.text.trim().isNotEmpty;
@@ -60,7 +68,7 @@ class _ChatComposerState extends State<ChatComposer> {
     _idleTimer?.cancel();
     if (_isTyping) widget.onTypingStop?.call();
     _inputFocus.removeListener(_onFocusChanged);
-    _inputFocus.dispose();
+    if (widget.focusNode == null) _inputFocus.dispose();
     widget.controller.removeListener(_onChanged);
     super.dispose();
   }
@@ -121,56 +129,62 @@ class _ChatComposerState extends State<ChatComposer> {
           horizontal: AppSpacing.screenH,
           vertical: AppSpacing.sm,
         ),
-        child: AnimatedContainer(
-          duration: AppDurations.fast,
-          curve: Curves.easeOut,
-          decoration: BoxDecoration(
-            color: AppColors.surfaceInput,
-            borderRadius: AppRadii.fullAll,
-            border: Border.all(
-              color: _isFocused
-                  ? AppColors.primary.withValues(alpha: 0.45)
-                  : AppColors.dividerDark,
-            ),
-          ),
-          padding: EdgeInsets.symmetric(
-            horizontal: AppSpacing.sm,
-            vertical: _isFocused ? AppSpacing.xxs : 0,
-          ),
-          child: Row(
-            children: [
-              const SizedBox(width: AppSpacing.sm),
-              Expanded(
-                child: TextField(
-                  controller: widget.controller,
-                  focusNode: _inputFocus,
-                  minLines: 1,
-                  maxLines: 5,
-                  textInputAction: TextInputAction.newline,
-                  style: AppTextStyles.bodyMedium.copyWith(
-                    color: AppColors.textPrimary,
-                  ),
-                  decoration: InputDecoration(
-                    border: InputBorder.none,
-                    enabledBorder: InputBorder.none,
-                    focusedBorder: InputBorder.none,
-                    errorBorder: InputBorder.none,
-                    focusedErrorBorder: InputBorder.none,
-                    disabledBorder: InputBorder.none,
-                    filled: false,
-                    isCollapsed: true,
-                    contentPadding: EdgeInsets.zero,
-                    hintText: 'Write a message...',
-                    hintStyle: AppTextStyles.bodyMedium.copyWith(
-                      color: AppColors.textTertiary,
-                    ),
-                  ),
+        child: _field(),
+      ),
+    );
+  }
+
+  Widget _field() {
+    return AnimatedContainer(
+      duration: AppDurations.fast,
+      curve: Curves.easeOut,
+      decoration: BoxDecoration(
+        color: AppColors.surfaceMid,
+        borderRadius: AppRadii.roundAll,
+        border: Border.all(
+          color: _isFocused
+              ? AppColors.primary.withValues(alpha: 0.45)
+              : AppColors.transparent,
+        ),
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          const SizedBox(width: AppSpacing.sm),
+          Expanded(
+            child: TextField(
+              controller: widget.controller,
+              focusNode: _inputFocus,
+              minLines: 1,
+              maxLines: widget.maxLines,
+              textInputAction: TextInputAction.newline,
+              textAlignVertical: TextAlignVertical.center,
+              style: AppTextStyles.bodyMedium.copyWith(
+                color: AppColors.textPrimary,
+              ),
+              decoration: InputDecoration(
+                border: InputBorder.none,
+                enabledBorder: InputBorder.none,
+                focusedBorder: InputBorder.none,
+                errorBorder: InputBorder.none,
+                focusedErrorBorder: InputBorder.none,
+                disabledBorder: InputBorder.none,
+                filled: false,
+                isDense: true,
+                contentPadding: const EdgeInsets.symmetric(
+                  vertical: AppSpacing.base,
+                ),
+                hintText: 'Write a message...',
+                hintMaxLines: 1,
+                hintStyle: AppTextStyles.bodyMedium.copyWith(
+                  color: AppColors.white60,
                 ),
               ),
-              _SendButton(enabled: _hasText, onTap: _submit),
-            ],
+            ),
           ),
-        ),
+          _SendButton(enabled: _hasText, onTap: _submit),
+        ],
       ),
     );
   }
@@ -191,18 +205,20 @@ class _SendButton extends StatelessWidget {
         enabled: enabled,
         label: 'Send message',
         child: Material(
-          color: enabled ? AppColors.primary : AppColors.disabled,
+          color: enabled
+              ? AppColors.primary
+              : AppColors.primary.withValues(alpha: 0.5),
           shape: const CircleBorder(),
           child: InkWell(
             customBorder: const CircleBorder(),
             onTap: enabled ? onTap : null,
-            child: SizedBox(
+            child: const SizedBox(
               width: 44,
               height: 44,
               child: Icon(
-                Icons.send,
-                color: enabled ? AppColors.onPrimary : AppColors.textTertiary,
-                size: 18,
+                Icons.arrow_upward,
+                color: AppColors.onPrimary,
+                size: 22,
               ),
             ),
           ),

@@ -1,5 +1,7 @@
 import '../../../../config/env.dart';
 import '../../domain/entities/conversation.dart';
+import '../../domain/entities/shoot_chat.dart';
+import 'shoot_chat_dto.dart';
 
 class ConversationDto {
   /// REST shape from `GET /external-chat/rooms`.
@@ -14,6 +16,8 @@ class ConversationDto {
   /// - `last_message`: STRING id of last msg (no embedded preview/timestamp)
   /// - `unread_counts`: map { userId: count }
   /// - `order_id` / `external_order_ref`: linked booking
+  /// - `shoot_booking_id` / `shoot_chat_type`: absent on direct conversations
+  /// - `status`: `active`, `read_only` or `archived`
   /// - `updatedAt`: room-level last-activity timestamp
   static Conversation fromRestJson(
     Map<String, dynamic> json, {
@@ -60,7 +64,17 @@ class ConversationDto {
       unreadCount: unread,
       isOnline: false,
       linkedShootId:
-          (json['external_order_ref'] ?? json['order_id']) as String?,
+          ShootChatDto.parseId(json['external_order_ref']) ??
+          ShootChatDto.parseId(json['order_id']),
+      shootBookingId: ShootChatDto.parseId(json['shoot_booking_id']),
+      shootChatType: ShootChatDto.parseType(json['shoot_chat_type']),
+      status: ChatRoomStatus.parse(json['status']),
+      lastMessageId: switch (json['last_message']) {
+        final Map<dynamic, dynamic> m => ShootChatDto.parseId(
+          m['_id'] ?? m['id'],
+        ),
+        final raw => ShootChatDto.parseId(raw),
+      },
       participantIds: participantIds,
       updatedAt: _parseTs(json['updatedAt'] ?? json['updated_at']),
     );

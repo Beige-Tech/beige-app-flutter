@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 
 import 'participant.dart';
 import 'shared_file.dart';
+import 'shoot_chat.dart';
 
 @immutable
 class LinkedShoot {
@@ -47,6 +48,13 @@ class ChatDetails {
   final List<SharedFile> sharedFiles;
   final String notes;
 
+  /// Set for shoot rooms only. Needed when a room is opened by id alone.
+  final String? shootBookingId;
+  final ShootChatType? shootChatType;
+
+  /// Null when the backend omits it, so a known status is not overwritten.
+  final ChatRoomStatus? status;
+
   const ChatDetails({
     required this.conversationId,
     required this.roomName,
@@ -55,5 +63,8 @@ class ChatDetails {
     required this.sharedFiles,
     required this.notes,
     this.linkedShoot,
+    this.shootBookingId,
+    this.shootChatType,
+    this.status,
   });
 }

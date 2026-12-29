@@ -1,6 +1,6 @@
 import 'dart:async';
+import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -8,6 +8,7 @@ import '../../../../core/providers/core_providers.dart';
 import '../../data/local/unread_store.dart';
 import '../../domain/entities/conversation.dart';
 import '../../domain/entities/message.dart';
+import '../../domain/entities/shoot_chat.dart';
 import '../../domain/events/chat_socket_event.dart';
 import '../../domain/util/conversation_sort.dart';
 import 'active_chat_room_provider.dart';
@@ -23,72 +24,118 @@ const Duration kConversationRefreshThrottle = Duration(milliseconds: 500);
 @immutable
 class ConversationListState {
   final String query;
-  final List<Conversation> items;
+  final ChatRoomFilter filter;
+
+  /// Every room seen this session, across views, pages and searches.
+  final Map<String, Conversation> rooms;
+
+  /// Rooms returned for the current view and query, in server order.
+  final List<String> visibleIds;
   final bool isLoading;
+  final bool isLoadingMore;
+  final bool loadMoreFailed;
+  final bool hasMore;
   final String? errorMessage;
 
   const ConversationListState({
     this.query = '',
-    this.items = const [],
+    this.filter = ChatRoomFilter.active,
+    this.rooms = const {},
+    this.visibleIds = const [],
     this.isLoading = false,
+    this.isLoadingMore = false,
+    this.loadMoreFailed = false,
+    this.hasMore = false,
     this.errorMessage,
   });
 
+  /// Inbox rows for the current view, newest activity first.
+  List<Conversation> get items => sortConversationsByActivityDesc([
+    for (final id in visibleIds)
+      if (rooms[id] case final room? when filter.matches(room.status)) room,
+  ]);
+
   ConversationListState copyWith({
     String? query,
-    List<Conversation>? items,
+    ChatRoomFilter? filter,
+    Map<String, Conversation>? rooms,
+    List<String>? visibleIds,
     bool? isLoading,
+    bool? isLoadingMore,
+    bool? loadMoreFailed,
+    bool? hasMore,
     String? errorMessage,
     bool clearError = false,
   }) {
     return ConversationListState(
       query: query ?? this.query,
-      items: items ?? this.items,
+      filter: filter ?? this.filter,
+      rooms: rooms ?? this.rooms,
+      visibleIds: visibleIds ?? this.visibleIds,
       isLoading: isLoading ?? this.isLoading,
+      isLoadingMore: isLoadingMore ?? this.isLoadingMore,
+      loadMoreFailed: loadMoreFailed ?? this.loadMoreFailed,
+      hasMore: hasMore ?? this.hasMore,
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
     );
   }
 }
 
-class ConversationListNotifier
-    extends Notifier<ConversationListState>
+class ConversationListNotifier extends Notifier<ConversationListState>
     with WidgetsBindingObserver {
   Timer? _debounce;
   Timer? _refreshThrottle;
   StreamSubscription<ChatSocketEvent>? _eventsSub;
 
-  /// Cached self id — resolved once during bootstrap, kept for the notifier
-  /// lifetime. Used to skip bumping unread for self-authored socket echoes.
   String? _selfUserId;
 
-  /// Client-owned unread map. Server's `unread_counts[currentUserId]` is
-  /// unreliable (see plan §Problem context) — this map is the source of truth
-  /// for `state.items[*].unreadCount` from the moment bootstrap completes.
-  /// Persisted to disk via [_store] so cold starts resume where they left off.
+  /// Client-owned unread counts, persisted via [_store]. Never pruned when a
+  /// response omits a room: searches, pages and the other view all do that.
   final Map<String, int> _localUnread = {};
 
-  /// Last-seen `updatedAt` per room. Used by the reconnect resync path to
-  /// detect rooms that moved forward while the socket was down.
-  final Map<String, DateTime> _lastKnownUpdatedAt = {};
+  /// Newest message already reflected in [_localUnread], per room.
+  final Map<String, String> _countedMessageId = {};
 
-  /// Set once bootstrap finished loading persisted counts. Suppresses writes
-  /// until then so an empty-map save doesn't clobber persisted state.
+  /// Rooms whose server count has been taken into account this session. A live
+  /// message can arrive for a room before the list has loaded it.
+  final Set<String> _serverSeen = {};
+
+  /// Newest live message per room. Lets a refresh that started before the
+  /// message be recognised as stale.
+  final Map<String, Message> _lastInbound = {};
+
+  /// Rooms whose newest message changed without a live event. Resolved once
+  /// the message is fetched and its sender is known.
+  final Set<String> _uncountedRooms = {};
+
+  /// CP and internal rooms the backend returned. Their live messages must not
+  /// create counts.
+  final Set<String> _hiddenRoomIds = {};
+
+  /// Message id (or timestamp) each preview was fetched for.
+  final Map<String, String> _previewKeys = {};
+
   bool _hydratedFromDisk = false;
-
   UnreadStore? _store;
+
+  /// Latest-wins token for page-1 requests.
+  int _refreshRequest = 0;
+
+  /// Bumped whenever the visible list is replaced; cancels pending pages.
+  int _listVersion = 0;
+  int _nextPage = 2;
+
+  /// The next successful refresh replaces the list instead of merging page 1.
+  bool _replaceOnRefresh = true;
 
   @override
   ConversationListState build() {
     final repo = ref.read(messagesRepositoryProvider);
     ref.onDispose(() {
       _debounce?.cancel();
-      _debounce = null;
       _refreshThrottle?.cancel();
-      _refreshThrottle = null;
       _eventsSub?.cancel();
-      _eventsSub = null;
       _store?.dispose();
-      _store = null;
       WidgetsBinding.instance.removeObserver(this);
     });
     _eventsSub = repo.globalEvents().listen(_onGlobalEvent);
@@ -97,36 +144,42 @@ class ConversationListNotifier
     return const ConversationListState(isLoading: true);
   }
 
-  /// One-shot boot: read session id, load persisted unread map, then refresh.
-  /// Ordering matters — persisted map has to be in memory before the first
-  /// [_reconcile] so we know to prefer client value over server value.
+  /// Persisted counts must be in memory before the first [_reconcile].
   Future<void> _bootstrap() async {
     try {
       final user = await ref.read(sessionStoreProvider).readUser();
       _selfUserId = user?.id;
-      if (_selfUserId != null && _selfUserId!.isNotEmpty) {
-        _store = UnreadStore(_selfUserId!);
-        _localUnread.addAll(await _store!.load());
+      if (_selfUserId?.isNotEmpty ?? false) {
+        final store = UnreadStore(_selfUserId!);
+        _localUnread.addAll(await store.load());
+        if (!ref.mounted) return;
+        _store = store;
       }
     } catch (e) {
-      debugPrint('[conv] bootstrap session read failed: $e');
+      debugPrint('conv bootstrap session read failed: $e');
     }
+    if (!ref.mounted) return;
     _hydratedFromDisk = true;
     await refresh();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    // Foreground return → force a catch-up refresh. Socket may still be
-    // reconnecting so this REST pass fills the gap; `SocketReconnected` from
-    // the socket source will fire independently and force another refresh.
+    // The socket may still be reconnecting, so catch up over REST.
     if (state == AppLifecycleState.resumed) {
-      refresh();
+      unawaited(refresh(replace: false));
     }
   }
 
-  /// Cross-room signal — any of these means the list view is stale.
-  /// Coalesced with [kConversationRefreshThrottle] to absorb bursts.
+  bool _isMine(Message message) {
+    final self = _selfUserId;
+    return self != null && self.isNotEmpty && message.senderId == self;
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════
+  // Socket events
+  // ═══════════════════════════════════════════════════════════════════════
+
   void _onGlobalEvent(ChatSocketEvent event) {
     switch (event) {
       case ChatRoomCreated(:final conversation):
@@ -134,129 +187,154 @@ class ConversationListNotifier
       case MessageReceived(:final conversationId, :final message):
         _handleInbound(conversationId, message);
         _scheduleRefresh();
-      case MessageEdited():
-      case MessageDeleted():
+      case MessageEdited(:final conversationId):
+      case MessageDeleted(:final conversationId):
+        _previewKeys.remove(conversationId);
+        _scheduleRefresh();
+      case RoomStatusChanged(:final conversationId, :final status):
+        final room = state.rooms[conversationId];
+        if (room != null) {
+          _putRoom(room.copyWith(status: ChatRoomStatus.parse(status)));
+        }
+        _scheduleRefresh();
       case RoomPreviewUpdated():
       case ParticipantsChanged():
-      case RoomStatusChanged():
       case NotificationReceived():
         _scheduleRefresh();
       case SocketReconnected():
-        // Bypass throttle — catch-up fetch has priority so events missed
-        // during the outage surface immediately.
-        _refreshThrottle?.cancel();
-        _refreshThrottle = null;
-        unawaited(refresh());
+        // Bypass the throttle so messages missed offline surface at once.
+        unawaited(refresh(replace: false));
       case SocketErrored():
-        // One-shot banner per outage — socket source already throttles to
-        // ≤1 emit per 30s. UI surfaces it via the state's errorMessage so
-        // the list screen can render the warning regardless of thread focus.
+        // Throttled at the socket source, so this is one banner per outage.
         state = state.copyWith(errorMessage: 'Connection lost. Reconnecting…');
       case _:
         break;
     }
   }
 
-  void _handleChatRoomCreated(Conversation newConv) {
-    if (kDebugMode) {
-      debugPrint(
-        '[conv_list] Handling chatRoomCreated event: room id=${newConv.id}, '
-        'title="${newConv.title}", participants=${newConv.participantIds}',
-      );
+  void _handleChatRoomCreated(Conversation created) {
+    final reconciled = _reconcile([created]).firstOrNull;
+    if (reconciled == null) {
+      if (state.rooms.containsKey(created.id)) removeRoom(created.id);
+      return;
     }
-    final existingIndex = state.items.indexWhere((c) => c.id == newConv.id);
-    final List<Conversation> updatedItems;
-    if (existingIndex >= 0) {
-      updatedItems = List<Conversation>.from(state.items);
-      final existing = state.items[existingIndex];
-      final mergedConv =
-          (newConv.lastMessage == null || newConv.lastMessage!.preview.isEmpty) &&
-                  existing.lastMessage != null &&
-                  existing.lastMessage!.preview.isNotEmpty
-              ? newConv.copyWith(lastMessage: existing.lastMessage)
-              : newConv;
-      updatedItems[existingIndex] = mergedConv;
-    } else {
-      updatedItems = [newConv, ...state.items];
-    }
-
-    if (_localUnread[newConv.id] == null) {
-      _localUnread[newConv.id] = newConv.unreadCount;
-    }
-    if (newConv.updatedAt != null) {
-      _lastKnownUpdatedAt[newConv.id] = newConv.updatedAt!;
-    }
-
-    state = state.copyWith(items: updatedItems);
+    state = state.copyWith(
+      rooms: {...state.rooms, reconciled.id: reconciled},
+      visibleIds:
+          state.query.isEmpty && !state.visibleIds.contains(reconciled.id)
+          ? [reconciled.id, ...state.visibleIds]
+          : null,
+    );
     _persist();
   }
 
-  /// Applies the bump rule for an inbound message:
-  ///   - not our own echo
-  ///   - not the room the user is currently viewing
   void _handleInbound(String roomId, Message message) {
-    final active = ref.read(activeChatRoomProvider);
-    final isMe =
-        _selfUserId != null &&
-        _selfUserId!.isNotEmpty &&
-        message.senderId == _selfUserId;
-
-    final shouldBump = !isMe && active != roomId;
-    if (shouldBump) {
-      final current = _localUnread[roomId] ?? 0;
-      _localUnread[roomId] = current + 1;
+    if (_hiddenRoomIds.contains(roomId)) return;
+    // A refresh may have listed this message first without counting it yet.
+    final alreadyCounted =
+        _countedMessageId[roomId] == message.id &&
+        !_uncountedRooms.contains(roomId);
+    final isMine = _isMine(message);
+    if (!alreadyCounted &&
+        !isMine &&
+        ref.read(activeChatRoomProvider) != roomId) {
+      _localUnread[roomId] = (_localUnread[roomId] ?? 0) + 1;
     }
+    _countedMessageId[roomId] = message.id;
+    _lastInbound[roomId] = message;
+    _uncountedRooms.remove(roomId);
 
-    final nextUnread = _localUnread[roomId] ?? 0;
-    final preview = ConversationPreview(
-      preview: _previewText(message),
-      sentAt: message.sentAt,
-      fromMe: isMe,
-    );
-
-    final patched = <Conversation>[];
-    var found = false;
-    for (final c in state.items) {
-      if (c.id == roomId) {
-        found = true;
-        patched.add(
-          c.copyWith(
-            unreadCount: nextUnread,
-            lastMessage: preview,
-            updatedAt: message.sentAt,
-          ),
-        );
-      } else {
-        patched.add(c);
-      }
-    }
-
-    if (found) {
-      state = state.copyWith(items: sortConversationsByActivityDesc(patched));
+    final room = state.rooms[roomId];
+    if (room != null) {
+      _previewKeys[roomId] = message.id;
+      _putRoom(
+        room.copyWith(
+          unreadCount: _localUnread[roomId] ?? 0,
+          lastMessage: _preview(message),
+          updatedAt: message.sentAt,
+          lastMessageId: message.id,
+        ),
+      );
     }
     _persist();
+  }
+
+  void _putRoom(Conversation room) {
+    state = state.copyWith(rooms: {...state.rooms, room.id: room});
   }
 
   void _scheduleRefresh() {
     if (_refreshThrottle?.isActive ?? false) return;
-    _refreshThrottle = Timer(kConversationRefreshThrottle, refresh);
+    _refreshThrottle = Timer(
+      kConversationRefreshThrottle,
+      () => refresh(replace: false),
+    );
   }
 
-  Future<void> refresh() async {
+  // ═══════════════════════════════════════════════════════════════════════
+  // Loading
+  // ═══════════════════════════════════════════════════════════════════════
+
+  /// Reloads page 1. With [replace] the list restarts from that page;
+  /// otherwise it is merged on top so scrolled pages stay in place.
+  Future<void> refresh({bool replace = true}) async {
+    _refreshThrottle?.cancel();
+    _refreshThrottle = null;
+    if (replace) _replaceOnRefresh = true;
+    final request = ++_refreshRequest;
     state = state.copyWith(isLoading: true, clearError: true);
     try {
-      final repo = ref.read(messagesRepositoryProvider);
-      final items = await repo.listConversations(query: state.query);
-      final reconciled = _reconcile(items);
-      state = state.copyWith(
-        items: sortConversationsByActivityDesc(reconciled),
-        isLoading: false,
-      );
-      // Backend `/rooms` ships `last_message` as an id only — hydrate the
-      // preview text per room in parallel so the list shows a WhatsApp-style
-      // snippet. Failures are swallowed: the row keeps its empty preview.
-      unawaited(_hydratePreviews(reconciled));
+      final page = await ref
+          .read(messagesRepositoryProvider)
+          .listConversations(query: state.query, filter: state.filter);
+      if (!ref.mounted || request != _refreshRequest) return;
+
+      final fetched = _reconcile(page.items);
+      final pageIds = [for (final room in fetched) room.id];
+      // A room can turn out to be hidden after it was first listed.
+      final rooms = {...state.rooms}
+        ..removeWhere((id, _) => _hiddenRoomIds.contains(id));
+      final complete = !page.hasMore;
+      if (complete && state.query.isEmpty) {
+        // The whole view fits in this response, so anything missing from it
+        // was removed or moved to the other view.
+        rooms.removeWhere(
+          (id, room) =>
+              state.filter.matches(room.status) && !pageIds.contains(id),
+        );
+      }
+      for (final room in fetched) {
+        rooms[room.id] = room;
+      }
+
+      if (_replaceOnRefresh || complete) {
+        _replaceOnRefresh = false;
+        _listVersion++;
+        _nextPage = 2;
+        state = state.copyWith(
+          rooms: rooms,
+          visibleIds: pageIds,
+          hasMore: page.hasMore,
+          isLoading: false,
+          isLoadingMore: false,
+          loadMoreFailed: false,
+        );
+      } else {
+        final seen = pageIds.toSet();
+        state = state.copyWith(
+          rooms: rooms,
+          visibleIds: [
+            ...pageIds,
+            for (final id in state.visibleIds)
+              if (!seen.contains(id) && rooms.containsKey(id)) id,
+          ],
+          isLoading: false,
+        );
+      }
+      _persist();
+      unawaited(_hydratePreviews(fetched));
     } catch (e, st) {
+      if (!ref.mounted || request != _refreshRequest) return;
       debugPrint('Conversations refresh failed: $e\n$st');
       state = state.copyWith(
         isLoading: false,
@@ -265,105 +343,171 @@ class ConversationListNotifier
     }
   }
 
-  /// Overlay client-owned unread onto server list. Rules:
-  ///  - Room known locally → keep local count (server's self-count is always
-  ///    0, ignore it).
-  ///  - Room new to us → seed local map from server's value.
-  ///  - Room removed by server → evict from local map so the next login
-  ///    doesn't carry a ghost count.
-  ///  - Track `updatedAt` per room so the reconnect delta check has a
-  ///    baseline.
-  List<Conversation> _reconcile(List<Conversation> serverItems) {
-    final seenIds = <String>{};
-    final reconciled = <Conversation>[];
-    final existingConvs = {for (final c in state.items) c.id: c};
+  /// Appends the next page of the current view.
+  Future<void> loadMore() async {
+    if (!state.hasMore || state.isLoadingMore) return;
+    // The list is about to restart from page 1.
+    if (_replaceOnRefresh && state.isLoading) return;
+    final version = _listVersion;
+    state = state.copyWith(isLoadingMore: true, loadMoreFailed: false);
+    try {
+      final page = await ref
+          .read(messagesRepositoryProvider)
+          .listConversations(
+            query: state.query,
+            page: _nextPage,
+            filter: state.filter,
+          );
+      if (!ref.mounted || version != _listVersion) return;
+      _nextPage++;
+      final fetched = _reconcile(page.items);
+      final seen = state.visibleIds.toSet();
+      state = state.copyWith(
+        rooms: {
+          for (final MapEntry(key: id, value: room) in state.rooms.entries)
+            if (!_hiddenRoomIds.contains(id)) id: room,
+          for (final room in fetched) room.id: room,
+        },
+        visibleIds: [
+          for (final id in state.visibleIds)
+            if (!_hiddenRoomIds.contains(id)) id,
+          for (final room in fetched)
+            if (seen.add(room.id)) room.id,
+        ],
+        hasMore: page.hasMore,
+        isLoadingMore: false,
+      );
+      _persist();
+      unawaited(_hydratePreviews(fetched));
+    } catch (e, st) {
+      if (!ref.mounted || version != _listVersion) return;
+      debugPrint('Conversations next page failed: $e\n$st');
+      state = state.copyWith(isLoadingMore: false, loadMoreFailed: true);
+    }
+  }
 
-    for (final c in serverItems) {
-      seenIds.add(c.id);
-      final localCount = _localUnread[c.id];
-      final serverUpdated = c.updatedAt;
-
-      final existing = existingConvs[c.id];
-      var reconciledConv = c;
-      if (existing != null &&
-          (c.lastMessage == null || c.lastMessage!.preview.isEmpty) &&
-          existing.lastMessage != null &&
-          existing.lastMessage!.preview.isNotEmpty) {
-        reconciledConv = c.copyWith(lastMessage: existing.lastMessage);
-      }
-
-      if (localCount == null) {
-        // First encounter — seed from server (may be 0). Client owns it now.
-        _localUnread[c.id] = c.unreadCount;
-        if (serverUpdated != null) {
-          _lastKnownUpdatedAt[c.id] = serverUpdated;
-        }
-        reconciled.add(reconciledConv);
+  /// Drops rooms this user must not see, then overlays client-owned unread
+  /// counts and known previews onto the rest.
+  List<Conversation> _reconcile(List<Conversation> serverRooms) {
+    final active = ref.read(activeChatRoomProvider);
+    final result = <Conversation>[];
+    for (final room in serverRooms) {
+      final id = room.id;
+      if (!room.isVisible) {
+        _hiddenRoomIds.add(id);
+        _localUnread.remove(id);
         continue;
       }
-      // Reconnect-catch-up hint: server says the room moved forward and the
-      // user is not currently viewing it → bump conservatively by 1. Server
-      // has no per-outage delta API; 1 keeps the badge honest.
-      final previousStamp = _lastKnownUpdatedAt[c.id];
-      final movedForward =
-          serverUpdated != null &&
-          (previousStamp == null || serverUpdated.isAfter(previousStamp));
-      final active = ref.read(activeChatRoomProvider);
-      if (movedForward && active != c.id) {
-        _localUnread[c.id] = localCount + 1;
+      _hiddenRoomIds.remove(id);
+      final local = _localUnread[id];
+      final counted = _countedMessageId[id];
+      final newestId = room.lastMessageId;
+      final inboundAt = _lastInbound[id]?.sentAt;
+      // Requested before the latest live message arrived.
+      final isStale =
+          inboundAt != null &&
+          room.updatedAt != null &&
+          room.updatedAt!.isBefore(inboundAt);
+
+      if (active == id) {
+        _localUnread[id] = 0;
+      } else if (local == null) {
+        _localUnread[id] = room.unreadCount;
+      } else if (!_serverSeen.contains(id)) {
+        // First sight since launch: the local count may miss messages that
+        // arrived while the app was closed.
+        _localUnread[id] = math.max(local, room.unreadCount);
+      } else if (!isStale && newestId != null && newestId != counted) {
+        _uncountedRooms.add(id);
       }
-      if (serverUpdated != null) {
-        _lastKnownUpdatedAt[c.id] = serverUpdated;
+      _serverSeen.add(id);
+      if (!isStale && newestId != null) {
+        _countedMessageId[id] = newestId;
+      } else {
+        // Marks the room as seen even when the server omits the message id.
+        _countedMessageId.putIfAbsent(id, () => newestId ?? '');
       }
-      reconciled.add(reconciledConv.copyWith(unreadCount: _localUnread[c.id]!));
-    }
-    // Drop rooms the server dropped.
-    _localUnread.removeWhere((id, _) => !seenIds.contains(id));
-    _lastKnownUpdatedAt.removeWhere((id, _) => !seenIds.contains(id));
-    _persist();
-    return reconciled;
-  }
 
-  Future<void> _hydratePreviews(List<Conversation> items) async {
-    if (items.isEmpty) return;
-    final repo = ref.read(messagesRepositoryProvider);
-    final currentUserId = _selfUserId;
-    final results = await Future.wait(
-      items.map((c) async {
-        try {
-          final message = await repo.fetchLatestMessage(c.id);
-          return (conversationId: c.id, message: message, failed: false);
-        } catch (e, st) {
-          debugPrint('Latest-message hydration failed for ${c.id}: $e\n$st');
-          return (conversationId: c.id, message: null, failed: true);
-        }
-      }),
-      eagerError: false,
-    );
-    final byId = {for (final result in results) result.conversationId: result};
-    if (byId.isEmpty) return;
-
-    var hasHydratedMessage = false;
-    final patched = state.items.map((c) {
-      final result = byId[c.id];
-      if (result == null || result.failed) return c;
-
-      final m = result.message;
-      if (m == null) return c;
-
-      hasHydratedMessage = true;
-      final fromMe = currentUserId != null && m.senderId == currentUserId;
-      return c.copyWith(
-        lastMessage: ConversationPreview(
-          preview: _previewText(m),
-          sentAt: m.sentAt,
-          fromMe: fromMe,
+      final known = state.rooms[id];
+      final keepPreview =
+          (room.lastMessage?.preview.isEmpty ?? true) &&
+          (known?.lastMessage?.preview.isNotEmpty ?? false);
+      result.add(
+        room.copyWith(
+          unreadCount: _localUnread[id],
+          lastMessage: keepPreview ? known!.lastMessage : null,
         ),
       );
-    }).toList();
-    if (!hasHydratedMessage) return;
-    state = state.copyWith(items: sortConversationsByActivityDesc(patched));
+    }
+    return result;
   }
+
+  /// `/rooms` returns the last message as an id only, so fetch its text for
+  /// rooms that are new or whose last message changed.
+  Future<void> _hydratePreviews(List<Conversation> rooms) async {
+    final repo = ref.read(messagesRepositoryProvider);
+    final pending = <(Conversation, String)>[
+      for (final room in rooms)
+        if (room.lastMessageId ?? room.updatedAt?.toIso8601String() ?? ''
+            case final key when _previewKeys[room.id] != key)
+          (room, key),
+    ];
+    if (pending.isEmpty) return;
+    for (final (room, key) in pending) {
+      _previewKeys[room.id] = key;
+    }
+
+    final messages = <String, Message>{};
+    await Future.wait([
+      for (final (room, key) in pending)
+        () async {
+          try {
+            final message = await repo.fetchLatestMessage(room.id);
+            if (message != null) messages[room.id] = message;
+          } catch (e, st) {
+            debugPrint('Latest message failed for ${room.id}: $e\n$st');
+            // Forget the key so the next refresh tries again.
+            if (_previewKeys[room.id] == key) _previewKeys.remove(room.id);
+          }
+        }(),
+    ]);
+    if (!ref.mounted || messages.isEmpty) return;
+
+    final active = ref.read(activeChatRoomProvider);
+    final next = {...state.rooms};
+    for (final MapEntry(key: id, value: message) in messages.entries) {
+      final room = next[id];
+      if (room == null) continue;
+      final inbound = _lastInbound[id];
+      final superseded =
+          inbound != null &&
+          inbound.id != message.id &&
+          !message.sentAt.isAfter(inbound.sentAt);
+
+      if (_uncountedRooms.remove(id) &&
+          !superseded &&
+          inbound?.id != message.id &&
+          active != id &&
+          !_isMine(message)) {
+        final serverCount = rooms
+            .firstWhere((r) => r.id == id, orElse: () => room)
+            .unreadCount;
+        _localUnread[id] = math.max(serverCount, (_localUnread[id] ?? 0) + 1);
+      }
+      next[id] = room.copyWith(
+        unreadCount: _localUnread[id],
+        lastMessage: superseded ? null : _preview(message),
+      );
+    }
+    state = state.copyWith(rooms: next);
+    _persist();
+  }
+
+  ConversationPreview _preview(Message message) => ConversationPreview(
+    preview: _previewText(message),
+    sentAt: message.sentAt,
+    fromMe: _isMine(message),
+  );
 
   String _previewText(Message m) {
     if (m.isDeleted) return 'This message was deleted';
@@ -382,49 +526,75 @@ class ConversationListNotifier
     }
   }
 
+  // ═══════════════════════════════════════════════════════════════════════
+  // Commands
+  // ═══════════════════════════════════════════════════════════════════════
+
   void updateSearch(String query) {
-    state = state.copyWith(query: query, isLoading: true);
+    // Set isLoading now so the empty state does not flash during the debounce.
+    _replaceOnRefresh = true;
+    _listVersion++;
+    _refreshRequest++;
+    state = state.copyWith(
+      query: query,
+      isLoading: true,
+      isLoadingMore: false,
+      loadMoreFailed: false,
+      hasMore: false,
+    );
     _debounce?.cancel();
     _debounce = Timer(kConversationSearchDebounce, refresh);
+  }
+
+  /// Switches between Chats and Archived chats, keeping the search text.
+  void selectFilter(ChatRoomFilter filter) {
+    if (filter == state.filter) return;
+    _debounce?.cancel();
+    _listVersion++;
+    state = state.copyWith(
+      filter: filter,
+      // Show what is already known while the view loads.
+      visibleIds: state.query.isEmpty ? state.rooms.keys.toList() : const [],
+      hasMore: false,
+      isLoadingMore: false,
+      loadMoreFailed: false,
+    );
+    unawaited(refresh());
   }
 
   void clearError() {
     state = state.copyWith(clearError: true);
   }
 
-  // ═══════════════════════════════════════════════════════════════════════
-  // Unread — central mutation surface
-  // ═══════════════════════════════════════════════════════════════════════
-
-  /// Increments the badge for [roomId] by 1. Skips when [roomId] is not in
-  /// the current list (edge — refresh will pick it up next tick).
-  void bumpUnread(String roomId) => _mutateUnread(roomId, delta: 1);
-
-  /// Zeroes the badge for [roomId]. Called from `ChatThreadNotifier.markRead`
-  /// on hydrate + on foreground resume + after new inbound while viewing.
-  void clearUnread(String roomId) =>
-      _mutateUnread(roomId, delta: 0, reset: true);
-
-  /// **Single choke point** for every unread mutation. Wraps the local map
-  /// update, state patch, and disk persist so no call site can drift out of
-  /// sync. Future features (mute, reset-on-swipe, etc.) plug in here.
-  void _mutateUnread(String roomId, {required int delta, bool reset = false}) {
-    final current = _localUnread[roomId] ?? 0;
-    final next = reset ? 0 : (current + delta).clamp(0, 999).toInt();
-    if (next == current && !reset) return;
-    _localUnread[roomId] = next;
-    // Patch state (only if this room is currently in the list).
-    final patched = <Conversation>[];
-    var found = false;
-    for (final c in state.items) {
-      if (c.id == roomId) {
-        found = true;
-        patched.add(c.copyWith(unreadCount: next));
-      } else {
-        patched.add(c);
-      }
+  /// Zeroes one room's badge. [upToMessageId] is the newest message read, so
+  /// a later refresh does not count it as new.
+  void clearUnread(String roomId, {String? upToMessageId}) {
+    _localUnread[roomId] = 0;
+    _uncountedRooms.remove(roomId);
+    _serverSeen.add(roomId);
+    if (upToMessageId != null) _countedMessageId[roomId] = upToMessageId;
+    final room = state.rooms[roomId];
+    if (room != null && room.unreadCount != 0) {
+      _putRoom(room.copyWith(unreadCount: 0));
     }
-    if (found) state = state.copyWith(items: patched);
+    _persist();
+  }
+
+  /// Drops a room the user can no longer access.
+  void removeRoom(String roomId) {
+    _localUnread.remove(roomId);
+    _serverSeen.remove(roomId);
+    _countedMessageId.remove(roomId);
+    _lastInbound.remove(roomId);
+    _uncountedRooms.remove(roomId);
+    _previewKeys.remove(roomId);
+    state = state.copyWith(
+      rooms: {...state.rooms}..remove(roomId),
+      visibleIds: [
+        for (final id in state.visibleIds)
+          if (id != roomId) id,
+      ],
+    );
     _persist();
   }
 

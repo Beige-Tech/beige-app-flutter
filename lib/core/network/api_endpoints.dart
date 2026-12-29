@@ -76,6 +76,8 @@ abstract class ApiEndpoints {
       'external-chat/room/$roomId/details';
   static String chatParticipants(String roomId) =>
       'external-chat/participants/$roomId';
+  static String chatSocketTicket(String roomId) =>
+      'external-chat/room/$roomId/socket-ticket';
 
   /// Multipart upload endpoint — final path TBD with backend. Reserved name
   /// keeps the call site stable while the endpoint settles.

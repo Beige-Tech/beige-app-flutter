@@ -105,3 +105,21 @@ class ChatRoomCreated extends ChatSocketEvent {
   const ChatRoomCreated(this.conversation);
 }
 
+/// The server accepted this client's join, so live events now flow. Anything
+/// sent between the last fetch and this point must be fetched.
+class RoomJoined extends ChatSocketEvent {
+  final String conversationId;
+  const RoomJoined(this.conversationId);
+}
+
+/// Joining failed after every retry. History and sending still work.
+class RoomJoinFailed extends ChatSocketEvent {
+  final String conversationId;
+  const RoomJoinFailed(this.conversationId);
+}
+
+/// The server refused access to the room (403) or no longer has it (404).
+class RoomJoinRefused extends ChatSocketEvent {
+  final String conversationId;
+  const RoomJoinRefused(this.conversationId);
+}

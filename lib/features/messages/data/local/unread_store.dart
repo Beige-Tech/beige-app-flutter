@@ -8,12 +8,13 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// bumps don't hammer disk.
 ///
 /// Key layout: `unread_v1:<userId>` → JSON `{ roomId: count }`.
-/// Cleared on logout via [clear] (invoked from `SharedService.logout`).
+/// Dropped via [clearForUser].
 class UnreadStore {
   UnreadStore(this._userId);
 
   final String _userId;
   Timer? _writeDebounce;
+  Map<String, int>? _pending;
   static const Duration _writeDelay = Duration(milliseconds: 500);
 
   String get _key => 'unread_v1:$_userId';
@@ -41,27 +42,31 @@ class UnreadStore {
   void save(Map<String, int> counts) {
     if (_userId.isEmpty) return;
     _writeDebounce?.cancel();
-    _writeDebounce = Timer(_writeDelay, () async {
-      try {
-        final prefs = await SharedPreferences.getInstance();
-        // Drop 0-value entries to keep payload compact.
-        final pruned = {
-          for (final entry in counts.entries)
-            if (entry.value > 0) entry.key: entry.value,
-        };
-        if (pruned.isEmpty) {
-          await prefs.remove(_key);
-        } else {
-          await prefs.setString(_key, json.encode(pruned));
-        }
-      } catch (e) {
-        debugPrint('[unread] save failed: $e');
-      }
-    });
+    // Drop 0-value entries to keep payload compact.
+    _pending = {
+      for (final entry in counts.entries)
+        if (entry.value > 0) entry.key: entry.value,
+    };
+    _writeDebounce = Timer(_writeDelay, _flush);
   }
 
-  /// Flushes pending debounced write immediately + drops the key. Called from
-  /// logout so the next user starts fresh.
+  Future<void> _flush() async {
+    final counts = _pending;
+    _pending = null;
+    if (counts == null) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (counts.isEmpty) {
+        await prefs.remove(_key);
+      } else {
+        await prefs.setString(_key, json.encode(counts));
+      }
+    } catch (e) {
+      debugPrint('[unread] save failed: $e');
+    }
+  }
+
+  /// Drops the stored counts so the next session starts fresh.
   static Future<void> clearForUser(String userId) async {
     if (userId.isEmpty) return;
     try {
@@ -72,8 +77,11 @@ class UnreadStore {
     }
   }
 
+  /// Writes any pending counts, so changes made just before the inbox goes
+  /// away are not lost.
   void dispose() {
     _writeDebounce?.cancel();
     _writeDebounce = null;
+    unawaited(_flush());
   }
 }

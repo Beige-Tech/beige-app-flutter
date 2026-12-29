@@ -3,11 +3,10 @@ import 'package:flutter_svg/svg.dart';
 
 import '../../../../../app/assets.dart';
 import '../../../../../app/colors.dart';
-import '../../../../../app/radii.dart';
 import '../../../../../app/spacing.dart';
 import '../../../../../app/text_styles.dart';
 
-class ChatAppBar extends StatelessWidget implements PreferredSizeWidget {
+class ChatAppBar extends StatelessWidget {
   const ChatAppBar({
     super.key,
     required this.contactName,
@@ -19,103 +18,110 @@ class ChatAppBar extends StatelessWidget implements PreferredSizeWidget {
   });
 
   final String contactName;
-  final int participantCount;
+
+  /// Null while loading, so a wrong count is never shown.
+  final int? participantCount;
   final bool isTyping;
+
   final VoidCallback? onBack;
   final VoidCallback? onSearch;
   final VoidCallback? onOpenDetails;
 
-  static const double _height = 72;
+  static const double _minHeight = 72;
   static const double _avatarDiameter = 44;
-
-  @override
-  Size get preferredSize => const Size.fromHeight(_height);
 
   @override
   Widget build(BuildContext context) {
     final double statusBarHeight = MediaQuery.of(context).padding.top;
     return Container(
-      decoration: BoxDecoration(
-        color: AppColors.surfaceMid,
-        borderRadius: AppRadii.bottomHeader,
+      decoration: const BoxDecoration(
+        color: AppColors.background,
+        border: Border(bottom: BorderSide(color: AppColors.dividerDark)),
       ),
       child: Padding(
         padding: EdgeInsets.only(top: statusBarHeight),
-        child: Container(
-          height: _height,
-          padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
-          child: Row(
-            children: [
-              IconButton(
-                tooltip: 'Back',
-                onPressed: onBack ?? () => Navigator.of(context).maybePop(),
-                icon: SvgPicture.asset(
-                  AppAssets.back,
-                  height: 20,
-                  colorFilter: const ColorFilter.mode(
-                    AppColors.textPrimary,
-                    BlendMode.srcIn,
-                  ),
+        child: _titleRow(context),
+      ),
+    );
+  }
+
+  Widget _titleRow(BuildContext context) {
+    return ConstrainedBox(
+      // Grows with large text instead of clipping.
+      constraints: const BoxConstraints(minHeight: _minHeight),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
+        child: Row(
+          children: [
+            IconButton(
+              tooltip: 'Back',
+              onPressed: onBack ?? () => Navigator.of(context).maybePop(),
+              icon: SvgPicture.asset(
+                AppAssets.back,
+                height: 20,
+                colorFilter: const ColorFilter.mode(
+                  AppColors.textPrimary,
+                  BlendMode.srcIn,
                 ),
               ),
-              Expanded(
-                child: InkWell(
-                  onTap: onOpenDetails,
-                  borderRadius: BorderRadius.circular(_avatarDiameter),
-                  child: Row(
-                    children: [
-                      Container(
-                        width: _avatarDiameter,
-                        height: _avatarDiameter,
-                        decoration: const BoxDecoration(
-                          color: AppColors.primary20,
-                          shape: BoxShape.circle,
+            ),
+            Expanded(
+              child: InkWell(
+                onTap: onOpenDetails,
+                borderRadius: BorderRadius.circular(_avatarDiameter),
+                child: Row(
+                  children: [
+                    Container(
+                      width: _avatarDiameter,
+                      height: _avatarDiameter,
+                      decoration: const BoxDecoration(
+                        color: AppColors.primary20,
+                        shape: BoxShape.circle,
+                      ),
+                      alignment: Alignment.center,
+                      child: SvgPicture.asset(
+                        AppAssets.icGroupChat,
+                        width: 24,
+                        height: 24,
+                        colorFilter: const ColorFilter.mode(
+                          AppColors.primary,
+                          BlendMode.srcIn,
                         ),
-                        alignment: Alignment.center,
-                        child: SvgPicture.asset(
-                          AppAssets.icGroupChat,
-                          width: 24,
-                          height: 24,
-                          colorFilter: const ColorFilter.mode(
-                            AppColors.primary,
-                            BlendMode.srcIn,
+                      ),
+                    ),
+                    const SizedBox(width: AppSpacing.sm),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Text(
+                            contactName,
+                            style: AppTextStyles.bodyLarge.copyWith(
+                              color: AppColors.textPrimary,
+                              fontWeight: FontWeight.w600,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                           ),
-                        ),
+                          const SizedBox(height: AppSpacing.xxxs),
+                          _Subtitle(
+                            participantCount: participantCount,
+                            isTyping: isTyping,
+                          ),
+                        ],
                       ),
-                      const SizedBox(width: AppSpacing.sm),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Text(
-                              contactName,
-                              style: AppTextStyles.bodyLarge.copyWith(
-                                color: AppColors.textPrimary,
-                                fontWeight: FontWeight.w600,
-                              ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                            const SizedBox(height: 2),
-                            _Subtitle(
-                              participantCount: participantCount,
-                              isTyping: isTyping,
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
               ),
-              IconButton(
-                tooltip: 'Search messages',
-                onPressed: onSearch,
-                icon: const Icon(Icons.search, color: AppColors.textPrimary),
-              ),
-            ],
-          ),
+            ),
+            IconButton(
+              tooltip: 'Search messages',
+              onPressed: onSearch,
+              icon: const Icon(Icons.search, color: AppColors.textPrimary),
+            ),
+          ],
         ),
       ),
     );
@@ -125,7 +131,7 @@ class ChatAppBar extends StatelessWidget implements PreferredSizeWidget {
 class _Subtitle extends StatelessWidget {
   const _Subtitle({required this.participantCount, required this.isTyping});
 
-  final int participantCount;
+  final int? participantCount;
   final bool isTyping;
 
   @override
@@ -136,25 +142,14 @@ class _Subtitle extends StatelessWidget {
         style: AppTextStyles.bodySmall.copyWith(color: AppColors.online),
       );
     }
-    final label = participantCount == 1 ? 'Participant' : 'Participants';
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        SvgPicture.asset(
-          AppAssets.icGroupChat,
-          width: 10,
-          height: 10,
-          colorFilter: const ColorFilter.mode(
-            AppColors.white60,
-            BlendMode.srcIn,
-          ),
-        ),
-        const SizedBox(width: AppSpacing.xxs),
-        Text(
-          '$participantCount $label',
-          style: AppTextStyles.bodySmall.copyWith(color: AppColors.white60),
-        ),
-      ],
+    final count = participantCount;
+    return Text(
+      count == null
+          ? 'Participants'
+          : '$count ${count == 1 ? 'participant' : 'participants'}',
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: AppTextStyles.bodySmall.copyWith(color: AppColors.white60),
     );
   }
 }

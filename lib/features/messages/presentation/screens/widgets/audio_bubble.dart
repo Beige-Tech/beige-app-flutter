@@ -5,9 +5,8 @@ import 'package:flutter/material.dart';
 import '../../../../../app/colors.dart';
 import '../../../../../app/spacing.dart';
 import '../../../../../app/text_styles.dart';
-import '../../../../../shared/util/role_label.dart';
-import '../../../../../shared/widgets/app_avatar.dart';
 import '../../../domain/entities/message.dart';
+import 'message_sender.dart';
 
 /// Voice-note bubble. Playback wiring lands later — this is presentation
 /// only: play/pause button toggles a local bool, waveform is static.
@@ -16,14 +15,12 @@ class AudioBubble extends StatefulWidget {
     super.key,
     required this.message,
     required this.isMine,
-    required this.showSenderHeader,
     this.senderRole,
     this.senderName,
   });
 
   final Message message;
   final bool isMine;
-  final bool showSenderHeader;
   final String? senderRole;
 
   /// Resolved from chat-details `participants.items` via id match. Falls back
@@ -66,7 +63,7 @@ class _AudioBubbleState extends State<AudioBubble> {
             : MainAxisAlignment.start,
         children: [
           if (!widget.isMine) ...[
-            AppAvatar(name: widget._displayName, size: AppAvatarSize.xs),
+            MessageSenderAvatar(name: widget._displayName),
             const SizedBox(width: AppSpacing.sm),
           ],
           Flexible(
@@ -82,37 +79,19 @@ class _AudioBubbleState extends State<AudioBubble> {
                   ),
                   decoration: BoxDecoration(
                     color: bg,
-                    borderRadius: BorderRadius.only(
-                      topLeft: const Radius.circular(20),
-                      topRight: const Radius.circular(20),
-                      bottomLeft: Radius.circular(widget.isMine ? 20 : 4),
-                      bottomRight: Radius.circular(widget.isMine ? 4 : 20),
-                    ),
+                    borderRadius: messageBubbleRadius(isMine: widget.isMine),
                   ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.center,
-                        children: [
-                          Text(
-                            widget._displayName.toUpperCase(),
-                            style: AppTextStyles.bodySmall.copyWith(
-                              color: fg,
-                              letterSpacing: 0.5,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          if (widget.senderRole != null &&
-                              widget.senderRole!.isNotEmpty) ...[
-                            const SizedBox(width: AppSpacing.xs),
-                            _RoleBadge(role: widget.senderRole!, fgColor: fg),
-                          ],
-                        ],
-                      ),
-                      const SizedBox(height: AppSpacing.xs),
+                      if (!widget.isMine) ...[
+                        MessageSenderName(
+                          name: widget._displayName,
+                          role: widget.senderRole,
+                        ),
+                        const SizedBox(height: AppSpacing.xs),
+                      ],
                       Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
@@ -139,17 +118,20 @@ class _AudioBubbleState extends State<AudioBubble> {
                             ),
                           ),
                           const SizedBox(width: AppSpacing.sm),
-                          SizedBox(
-                            width: 120,
-                            height: 24,
-                            child: CustomPaint(
-                              painter: _WaveformPainter(color: fg),
+                          // Shrinks on small phones with large text.
+                          Flexible(
+                            child: SizedBox(
+                              width: 120,
+                              height: 24,
+                              child: CustomPaint(
+                                painter: _WaveformPainter(color: fg),
+                              ),
                             ),
                           ),
                           const SizedBox(width: AppSpacing.sm),
                           Text(
                             _format(duration),
-                            style: AppTextStyles.caption.copyWith(color: fg),
+                            style: AppTextStyles.labelSmall.copyWith(color: fg),
                           ),
                         ],
                       ),
@@ -192,33 +174,4 @@ class _WaveformPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _WaveformPainter oldDelegate) =>
       oldDelegate.color != color;
-}
-
-class _RoleBadge extends StatelessWidget {
-  const _RoleBadge({required this.role, required this.fgColor});
-
-  final String role;
-  final Color fgColor;
-
-  @override
-  Widget build(BuildContext context) {
-    final formatted = roleLabel(role);
-    if (formatted.isEmpty) return const SizedBox.shrink();
-
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-      decoration: BoxDecoration(
-        color: fgColor.withValues(alpha: 0.08),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: fgColor.withValues(alpha: 0.3), width: 1),
-      ),
-      child: Text(
-        formatted,
-        style: AppTextStyles.caption.copyWith(
-          color: fgColor.withValues(alpha: 0.8),
-          fontWeight: FontWeight.w500,
-        ),
-      ),
-    );
-  }
 }

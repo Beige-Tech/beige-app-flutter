@@ -83,6 +83,14 @@ class Message {
     this.reactions = const {},
   });
 
+  /// False for notices, deleted messages, and messages the server has not
+  /// saved, which have no id to refer to.
+  bool get canBeRepliedTo =>
+      type != MessageType.system &&
+      !isDeleted &&
+      deliveryStatus != DeliveryStatus.sending &&
+      deliveryStatus != DeliveryStatus.failed;
+
   Message copyWith({
     String? id,
     DeliveryStatus? deliveryStatus,

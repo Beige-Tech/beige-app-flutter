@@ -1,6 +1,8 @@
 import '../../domain/entities/chat_details.dart';
+import '../../domain/entities/shoot_chat.dart';
 import 'participant_dto.dart';
 import 'shared_file_dto.dart';
+import 'shoot_chat_dto.dart';
 
 class ChatDetailsDto {
   /// REST shape from `GET /external-chat/room/:roomId/details`.
@@ -37,6 +39,13 @@ class ChatDetailsDto {
         ? ((notesBlock['value'] as String?) ?? '')
         : ((notesBlock as String?) ?? '');
 
+    // `linkedShoot.bookingId` alone does not make this a shoot room: a direct
+    // conversation may link to a shoot. Use it only when the type is set.
+    final chatType = ShootChatDto.parseType(room['shoot_chat_type']);
+    final shootBookingId =
+        ShootChatDto.parseId(room['shoot_booking_id']) ??
+        (chatType == null ? null : ShootChatDto.parseId(shootRaw?['bookingId']));
+
     return ChatDetails(
       conversationId: conversationId,
       roomName: (room['display_name'] ?? room['name'] ?? '') as String,
@@ -57,6 +66,11 @@ class ChatDetailsDto {
           .map(SharedFileDto.fromRestJson)
           .toList(growable: false),
       notes: notes,
+      shootBookingId: shootBookingId,
+      shootChatType: chatType,
+      status: room['status'] == null
+          ? null
+          : ChatRoomStatus.parse(room['status']),
     );
   }
 
